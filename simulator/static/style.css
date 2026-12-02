@@ -1,0 +1,40 @@
+/* Author: Victoria Yefymenko */
+:root{--bg:#0d1017;--panel:#151a24;--line:#242b3a;--ink:#e8ecf4;--mut:#8a94a8;--acc:#6ea8ff;--warn:#ffb454}
+*{box-sizing:border-box}
+body{margin:0;background:var(--bg);color:var(--ink);font:15px/1.45 -apple-system,BlinkMacSystemFont,"Segoe UI",Inter,Roboto,sans-serif}
+header{display:flex;justify-content:space-between;align-items:center;padding:18px 28px;border-bottom:1px solid var(--line)}
+h1{margin:0;font-size:22px;letter-spacing:.2px}
+.sub{margin:2px 0 0;color:var(--mut);font-size:13px}
+.pill{padding:5px 12px;border:1px solid var(--line);border-radius:99px;color:var(--mut);font-size:12px}
+.pill.ok{color:#6be39a;border-color:#2a5a40}.pill.bad{color:#ff7b7b;border-color:#5a2a2a}
+main{display:grid;grid-template-columns:1fr 340px;gap:22px;padding:22px 28px;max-width:1400px;margin:auto}
+.stage{min-width:0}
+.views{display:flex;gap:14px;flex-wrap:wrap}
+figure{margin:0;flex:1 1 320px;background:#000;border:1px solid var(--line);border-radius:14px;overflow:hidden;position:relative}
+canvas{display:block;width:100%;height:auto;background:#000}
+figcaption{position:absolute;top:10px;left:12px;background:#000a;padding:3px 10px;border-radius:99px;font-size:12px}
+#stats{color:var(--mut);margin-left:6px}
+.bar{display:flex;gap:10px;margin-top:12px}
+.notice{margin-top:12px;padding:12px 14px;border:1px solid #5a4520;background:#2a2012;color:var(--warn);border-radius:10px;font-size:14px}
+.panel{background:var(--panel);border:1px solid var(--line);border-radius:14px;padding:6px 18px 18px;align-self:start}
+h2{font-size:12px;text-transform:uppercase;letter-spacing:1.2px;color:var(--mut);margin:18px 0 8px}
+label{display:block;margin:10px 0;font-size:14px}
+input[type=range]{width:100%;accent-color:var(--acc);margin-top:4px}
+.seg{display:flex;border:1px solid var(--line);border-radius:10px;overflow:hidden}
+.seg button{flex:1;background:none;border:0;color:var(--mut);padding:9px;cursor:pointer;font:inherit}
+.seg button.on{background:var(--acc);color:#07101f;font-weight:600}
+button{font:inherit;cursor:pointer}
+.ghost{background:none;color:var(--ink);border:1px solid var(--line);border-radius:9px;padding:7px 12px}
+.ghost:hover{border-color:var(--acc)}
+.hint{color:var(--mut);font-size:13px;margin:6px 0}
+.row{display:flex;gap:10px;align-items:center;margin:8px 0}
+.credit{margin-top:16px;color:var(--mut);font-size:12px;border-top:1px solid var(--line);padding-top:12px}
+.modal{position:fixed;inset:0;background:#000c;display:flex;align-items:center;justify-content:center;z-index:9}
+.modal.hide{display:none}
+.card{background:var(--panel);border:1px solid var(--line);border-radius:16px;padding:26px;max-width:480px}
+.card h2{font-size:20px;text-transform:none;letter-spacing:0;color:var(--ink);margin:0 0 10px}
+.card li{margin:6px 0;color:#c6cddc}
+.check{display:flex;gap:10px;align-items:flex-start;margin:16px 0}
+#start{width:100%;padding:12px;border:0;border-radius:10px;background:var(--acc);color:#07101f;font-weight:700}
+#start:disabled{opacity:.35;cursor:not-allowed}
+@media(max-width:900px){main{grid-template-columns:1fr}}

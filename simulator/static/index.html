@@ -1,0 +1,81 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Who Owns Your Face? - Live Deepfake Simulator</title>
+<!-- Author: Victoria Yefymenko - ENGL 119 Section 003 -->
+<link rel="stylesheet" href="/static/style.css">
+</head>
+<body>
+<header>
+  <div>
+    <h1>Who Owns Your Face?</h1>
+    <p class="sub">Live deepfake simulator &middot; companion to the report <em>Advocating for Safety Against Deepfakes</em></p>
+  </div>
+  <span class="pill" id="pill">starting&hellip;</span>
+</header>
+
+<main>
+  <section class="stage">
+    <div class="views" id="views">
+      <figure id="figOrig" hidden><canvas id="orig"></canvas><figcaption>Real (you)</figcaption></figure>
+      <figure><canvas id="out"></canvas><figcaption>Synthetic <span id="stats"></span></figcaption></figure>
+    </div>
+    <div id="notice" class="notice" hidden></div>
+    <div class="bar">
+      <button id="compare" class="ghost">Compare side by side</button>
+      <button id="reset" class="ghost">Reset controls</button>
+    </div>
+  </section>
+
+  <aside class="panel">
+    <h2>Mode</h2>
+    <div class="seg" id="mode">
+      <button data-m="forge" class="on">Expression Forge</button>
+      <button data-m="swap">Face Swap</button>
+    </div>
+
+    <div id="forgeBox">
+      <h2>Reshape your face</h2>
+      <label>Smile <input type="range" id="smile" min="-1" max="1" step="0.05" value="0"></label>
+      <label>Brow raise <input type="range" id="brow" min="-1" max="1" step="0.05" value="0"></label>
+      <label>Eye size <input type="range" id="eyes" min="-1" max="1" step="0.05" value="0"></label>
+      <label>Jaw (slim / heavy) <input type="range" id="jaw" min="-1" max="1" step="0.05" value="0"></label>
+      <label>Nose width <input type="range" id="nose" min="-1" max="1" step="0.05" value="0"></label>
+      <label>Lip fullness <input type="range" id="lips" min="-1" max="1" step="0.05" value="0"></label>
+    </div>
+
+    <div id="swapBox" hidden>
+      <h2>Reference face</h2>
+      <p class="hint">Upload a clear, front-facing photo of <b>a consenting adult</b> (yourself or a teammate). Never a celebrity, a minor, or someone who has not agreed. It stays in memory only.</p>
+      <input type="file" id="refFile" accept="image/*">
+      <div class="row"><button id="refClear" class="ghost">Remove reference</button><span id="refState" class="hint"></span></div>
+      <label>Identity strength <input type="range" id="strength" min="0" max="1" step="0.05" value="1"></label>
+    </div>
+
+    <h2>Realism</h2>
+    <label>Skin smoothing <input type="range" id="smooth" min="0" max="1" step="0.05" value="0.35"></label>
+
+    <h2>What this shows</h2>
+    <p class="hint">A classical computer-vision fake: tracked face mesh, warped and blended in real time. It is a simple fake on purpose. The report's four safeguards (detection, watermarking, hash matching, literacy) will be tested against it in the next phase.</p>
+    <p class="credit">Built by Victoria Yefymenko &middot; University of Waterloo</p>
+  </aside>
+</main>
+
+<div class="modal" id="gate">
+  <div class="card">
+    <h2>Before we start</h2>
+    <p>This demo uses your webcam to generate a <b>synthetic</b> version of your face, to show how easy deepfakes are to make.</p>
+    <ul>
+      <li>Video is processed on this computer only. Nothing is saved or uploaded.</li>
+      <li>Every output frame is stamped <b>SYNTHETIC</b>.</li>
+      <li>Only use faces of adults who have agreed. No minors, no public figures, no intimate content.</li>
+    </ul>
+    <label class="check"><input type="checkbox" id="agree"> I am 18 or older and consent to this demonstration.</label>
+    <button id="start" disabled>Start camera</button>
+  </div>
+</div>
+<script src="/static/app.js"></script>
+</body>
+</html>
