@@ -8,3 +8,4 @@ models/*.onnx
 .DS_Store
 .pytest_cache/
 models/*.part
+models/buffalo_l/

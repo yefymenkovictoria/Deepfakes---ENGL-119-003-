@@ -10,6 +10,8 @@ const SEND_W = 480, JPEG_Q = 0.8;
 const sliders = ["smile","brow","eyes","jaw","nose","lips","smooth","strength"];
 const defaults = Object.fromEntries(sliders.map(s => [s, $(s).value]));
 let token = null, mode = "forge", compare = false, running = false, stream = null;
+let backend = "fast";                       // swap backend: "fast" (classical) or "hq" (InsightFace, optional)
+const fpsBy = {fast: 0, hq: 0};             // fps measured separately for each backend
 const video = document.createElement("video"); video.playsInline = true; video.muted = true;
 const cap = document.createElement("canvas");
 const out = $("out"), orig = $("orig");
@@ -41,7 +43,7 @@ $("start").onclick = async () => {
 };
 
 function params(){
-  const q = new URLSearchParams({mode});
+  const q = new URLSearchParams({mode, backend});
   sliders.forEach(s => q.set(s, $(s).value));
   return q.toString();
 }
@@ -62,10 +64,17 @@ async function loop(){
       const r = await fetch("/api/frame?"+params(), {method:"POST", body:blob, headers:hdr()});
       if(!r.ok){ notice((await r.json()).error || "server error"); await sleep(800); continue; }
       const face = r.headers.get("X-Face")==="1", ms = r.headers.get("X-Process-Ms");
+      // The server says which backend REALLY ran: if HQ is loading or missing it falls back to Fast.
+      const used = r.headers.get("X-Backend") || "fast", hqNote = r.headers.get("X-HQ-Note") || "";
       const bmp = await createImageBitmap(await r.blob());
       out.getContext("2d").drawImage(bmp,0,0);
-      const now = performance.now(); fps = fps*0.9 + (1000/(now-last))*0.1; last = now;
-      $("stats").textContent = `${fps.toFixed(0)} fps · ${ms} ms`;
+      const now = performance.now(), inst = 1000/(now-last); last = now;
+      fps = fps*0.9 + inst*0.1;
+      if(mode==="swap") fpsBy[used] = fpsBy[used] ? fpsBy[used]*0.9 + inst*0.1 : inst;
+      const label = mode==="swap" ? (used==="hq" ? " · HQ" : " · Fast") : "";
+      $("stats").textContent = `${fps.toFixed(0)} fps · ${ms} ms${label}`;
+      $("fpsByBackend").textContent = `Fast: ${fpsBy.fast ? fpsBy.fast.toFixed(0) : "–"} fps · HQ: ${fpsBy.hq ? fpsBy.hq.toFixed(0) : "–"} fps`;
+      $("hqNote").textContent = backend==="hq" ? (hqNote || (used==="hq" ? "HQ swap running" : "")) : "";
       notice(face ? "" : "No face found - look at the camera, with even light on your face.");
       if(mode==="swap" && !refLoaded) notice("Face Swap needs a reference photo (consenting adult) - upload one in the panel.");
     }catch(e){ notice("Lost connection to the local server."); await sleep(1000); }
@@ -74,6 +83,11 @@ async function loop(){
 const sleep = (ms) => new Promise(r => setTimeout(r, ms));
 
 // controls
+document.querySelectorAll("#backend button").forEach(b => b.onclick = () => {
+  backend = b.dataset.b;
+  document.querySelectorAll("#backend button").forEach(x => x.classList.toggle("on", x===b));
+  if(backend==="hq") $("hqNote").textContent = "Starting HQ (first load takes ~10 s)...";
+});
 document.querySelectorAll("#mode button").forEach(b => b.onclick = () => {
   mode = b.dataset.m;
   document.querySelectorAll("#mode button").forEach(x => x.classList.toggle("on", x===b));
@@ -101,6 +115,9 @@ $("endSession").onclick = async () => {
   $("refFile").value = ""; $("refState").textContent = "";
   [out, orig].forEach(c => c.getContext("2d").clearRect(0,0,c.width,c.height));
   sliders.forEach(s => $(s).value = defaults[s]);
+  backend = "fast";                                  // HQ is off by default for every new visitor
+  document.querySelectorAll("#backend button").forEach(x => x.classList.toggle("on", x.dataset.b==="fast"));
+  $("hqNote").textContent = "";
   $("agree").checked = false; $("start").disabled = true;
   $("gate").classList.remove("hide"); notice("");
 };

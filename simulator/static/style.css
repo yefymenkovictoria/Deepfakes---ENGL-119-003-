@@ -28,6 +28,7 @@ button{font:inherit;cursor:pointer}
 .ghost:hover{border-color:var(--acc)}
 .hint{color:var(--mut);font-size:13px;margin:6px 0}
 .row{display:flex;gap:10px;align-items:center;margin:8px 0}
+.warn-text{color:var(--warn)}
 .credit{margin-top:16px;color:var(--mut);font-size:12px;border-top:1px solid var(--line);padding-top:12px}
 .modal{position:fixed;inset:0;background:#000c;display:flex;align-items:center;justify-content:center;z-index:9}
 .modal.hide{display:none}

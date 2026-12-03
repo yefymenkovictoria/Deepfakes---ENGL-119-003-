@@ -20,7 +20,8 @@ import numpy as np
 from flask import Flask, jsonify, request, send_from_directory, Response
 
 from . import safeguards
-from .engine import DeepfakeEngine, Params, Reference
+from .engine import DeepfakeEngine, Params, Reference, edit_landmarks
+from .hq_swap import HQManager
 from .landmarks import FaceTracker, ModelMissing, MODEL_PATH, ensure_model
 
 STATIC = Path(__file__).resolve().parent / "static"
@@ -35,6 +36,7 @@ _engine = DeepfakeEngine()
 _tracker: FaceTracker | None = None
 _tracker_error: str | None = None
 _consent_tokens: set[str] = set()
+_hq = HQManager()                # optional neural swap; loads only when someone picks "HQ"
 _t0 = time.monotonic()
 
 
@@ -93,6 +95,11 @@ def _params(args) -> Params:
         smooth=_num(args, "smooth", 0.35, 0, 1), swap_strength=_num(args, "strength", 1.0, 0, 1))
 
 
+def _header_text(msg) -> str:
+    """HTTP headers must be plain ASCII; strip anything else from status messages."""
+    return str(msg or "").encode("ascii", "replace").decode("ascii")[:300]
+
+
 def _consented() -> bool:
     return request.headers.get("X-Consent-Token", "") in _consent_tokens
 
@@ -106,7 +113,7 @@ def index():
 def status():
     ok = tracker() is not None
     return jsonify(ready=ok, error=_tracker_error, model=str(MODEL_PATH.name),
-                   has_reference=_engine.reference is not None)
+                   has_reference=_engine.reference is not None, hq=_hq.status())
 
 
 @app.post("/api/consent")
@@ -134,6 +141,7 @@ def end_session():
     _consent_tokens.discard(request.headers.get("X-Consent-Token", ""))
     with _lock:
         _engine.set_reference(None)
+        _hq.forget()                 # the HQ identity fingerprint goes too
     return jsonify(ok=True)
 
 
@@ -163,7 +171,26 @@ def reference():
 def clear_reference():
     with _lock:
         _engine.set_reference(None)
+        _hq.forget()
     return jsonify(ok=True)
+
+
+def _render_hq(img, pts, prm):
+    """Try the optional HQ (InsightFace) swap. Returns (frame or None, note for the UI).
+
+    None means "fall back to the Fast swap"; the note says why (loading, missing model...).
+    """
+    _hq.ensure_loading()
+    st = _hq.status()
+    if st["state"] != "ready":
+        return None, ("HQ model loading..." if st["state"] == "loading" else st["reason"])
+    if not _hq.sync_source(_engine.reference):
+        return None, _hq.source_error or "HQ needs a reference photo"
+    base = img
+    if prm.has_edits() and pts is not None:      # forge sliders still work: reshape first, then swap
+        base = _engine._reshape_live(img, pts, edit_landmarks(pts, prm))
+    out, _ = _hq.swapper.render(base, pts, prm.swap_strength)
+    return out, ("swapping every 2nd frame to keep up" if st["every_other"] else "")
 
 
 @app.post("/api/frame")
@@ -180,10 +207,14 @@ def frame():
     if w > MAX_W:
         img = cv2.resize(img, (MAX_W, int(h * MAX_W / w)), interpolation=cv2.INTER_AREA)
     prm = _params(request.args)
+    want_hq = prm.mode == "swap" and request.args.get("backend") == "hq"
     with _lock:
         t0 = time.perf_counter()
         pts = t.track(img, time.monotonic() - _t0)
-        out = _engine.render(img, pts, prm)
+        out, note = (_render_hq(img, pts, prm) if want_hq else (None, ""))
+        used = "hq" if out is not None else "fast"
+        if out is None:
+            out = _engine.render(img, pts, prm)
         verdicts = safeguards.run_all(img, out)
         ms = (time.perf_counter() - t0) * 1000
     ok, buf = cv2.imencode(".jpg", _badge(out), [cv2.IMWRITE_JPEG_QUALITY, 88])
@@ -191,6 +222,9 @@ def frame():
     resp.headers["X-Face"] = "1" if pts is not None else "0"
     resp.headers["X-Process-Ms"] = f"{ms:.0f}"
     resp.headers["X-Safeguards"] = str(len(verdicts))
+    resp.headers["X-Backend"] = used                       # which swap actually ran
+    resp.headers["X-HQ-State"] = _hq.state
+    resp.headers["X-HQ-Note"] = _header_text(note)
     resp.headers["Cache-Control"] = "no-store"
     return resp
 

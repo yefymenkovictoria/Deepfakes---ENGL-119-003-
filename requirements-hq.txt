@@ -1,0 +1,17 @@
+# Author: Victoria Yefymenko -- ENGL 119 Section 003
+# OPTIONAL "HQ Swap" backend (InsightFace inswapper_128). The base demo does NOT need any of this.
+# Research use only: see "HQ Swap (optional)" in README.md for the licence note.
+#
+# Install in TWO steps (Python 3.12-3.14; onnxruntime has no 3.15 build yet):
+#   pip install -r requirements-hq.txt
+#   pip install --no-deps insightface==2.1
+# Why --no-deps: insightface asks for plain "opencv-python", but the base install already has
+# "opencv-contrib-python" (needed by MediaPipe). Two OpenCV packages overwrite each other's files
+# and break cv2, so we install insightface on its own and list what it really imports below.
+-r requirements.txt
+onnxruntime==1.32.0      # runs the .onnx models; on Apple silicon it can use CoreML (Neural Engine / GPU)
+onnx==1.23.2             # insightface reads the swap model's identity matrix with it
+scikit-image==0.26.0     # insightface's face alignment uses it
+scipy==1.18.1            # needed by scikit-image
+requests==2.34.2         # imported by insightface's (unused) download helper; we never download at runtime
+tqdm==4.70.1             # same: imported by the download helper, never used by this project

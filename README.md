@@ -25,15 +25,16 @@ That is deliberate: it is a "good enough at a glance" fake, which is the kind th
 
 ## Run it (from this repo)
 
-Needs **Python 3.12 or newer** and a webcam. Tested on Python 3.15.2, macOS 26 (Apple silicon),
-MediaPipe 1.2.3. On a Mac, the pinned OpenCV wheel needs macOS 15 or newer.
+Needs **Python 3.12 or newer** and a webcam (3.12-3.14 if you also want the optional HQ Swap).
+Tested on Python 3.13.18 and 3.15.2, macOS 26 (Apple silicon), MediaPipe 1.2.3.
+On a Mac, the pinned OpenCV wheel needs macOS 15 or newer.
 
 ```bash
 git clone https://github.com/yefymenkovictoria/Deepfakes---ENGL-119-003-.git
 cd Deepfakes---ENGL-119-003-
 git checkout live-deepfake-simulator      # until it is merged into main
 
-python3 -m venv .venv
+python3.13 -m venv .venv                 # any Python 3.12-3.14 (brew install python@3.13)
 source .venv/bin/activate                 # Windows: .venv\Scripts\activate
 pip install -r requirements.txt
 
@@ -49,6 +50,49 @@ Between visitors press **Next visitor (forget everything)**: it stops the camera
 from memory, revokes the consent token and shows the consent screen again.
 
 Run the tests (no camera or model needed): `pip install -r requirements-dev.txt && python -m pytest -q tests`
+
+## HQ Swap (optional, research use only, off by default)
+
+A second Face Swap backend that uses a **neural** face-swap model, InsightFace's `inswapper_128`,
+to show how much more convincing a free, downloadable model is than our classical fake.
+Switch it on in the Face Swap panel: **Backend: Fast (classical) / HQ (InsightFace)**. The panel shows
+the measured fps for each backend. If anything is missing, the page says what and keeps using Fast.
+
+> **Licence note (unverified, please check):** as far as we know, `inswapper_128` and the `buffalo_l`
+> models are released by InsightFace for **non-commercial research use only**. We have **not verified**
+> the exact terms ourselves; check InsightFace's current licence before using them anywhere else.
+> This project uses them only for a non-commercial university class demo, with consenting adults.
+
+**Setup (one time, Python 3.12-3.14: onnxruntime has no 3.15 build yet):**
+
+```bash
+source .venv/bin/activate
+pip install -r requirements-hq.txt
+pip install --no-deps insightface==2.1    # --no-deps: avoids a second, clashing copy of OpenCV
+```
+
+Model files (gitignored, never committed, never downloaded by the app):
+
+| File | What it is | How we got it |
+|---|---|---|
+| `models/inswapper_128.onnx` | the face-swap network (554 MB) | downloaded separately by the team |
+| `models/buffalo_l/det_10g.onnx` | face detector | from `buffalo_l.zip`, InsightFace's official release (`github.com/deepinsight/insightface/releases/download/model-zoo/buffalo_l.zip`) |
+| `models/buffalo_l/w600k_r50.onnx` | ArcFace identity model | same zip (only these two of its five files are needed) |
+
+**How it works:** reference photo -> face detector -> ArcFace identity "fingerprint" (once, memory only)
+-> each frame: find the face and 5 key points -> line up a 128x128 crop -> inswapper redraws it with the
+reference identity -> paste back through MediaPipe's face-outline mask -> camera-grain match -> SYNTHETIC badge.
+It runs through onnxruntime on **CoreML** (Apple Neural Engine/GPU) with CPU fallback; the cloud "Azure"
+provider that onnxruntime also ships is never allowed.
+
+**Speed (measured on this demo, MacBook Air, Apple silicon):** one swap takes ~73 ms on CoreML
+(~290 ms on CPU). Under 12 fps the backend automatically swaps **every 2nd frame** and re-uses the last
+swapped face, re-aligned to the current head position, in between: ~18 fps server-side.
+The first switch to HQ loads the models in ~5-10 s; the video stays on Fast meanwhile.
+
+Same rules as the rest of the demo: consent token required, SYNTHETIC badge burned in, server on
+127.0.0.1 only, reference photo and identity fingerprint kept in memory only and dropped by
+Remove reference / Next visitor. To smoke-test the real model: `HQ_TESTS=1 python -m pytest -q tests`.
 
 ## Ethics and privacy (built in)
 
@@ -68,6 +112,7 @@ simulator/
   landmarks.py         face tracking + One-Euro smoothing + model download
   engine.py            expression forge, face swap, blending
   app.py               Flask server (consent, frames, reference photo, next visitor)
+  hq_swap.py           OPTIONAL neural "HQ Swap" backend (InsightFace inswapper_128)
   safeguards.py        hook points for the four safeguards (Stage 1)
   static/              browser UI
 tests/                 offline tests with synthetic landmarks
@@ -83,8 +128,13 @@ tests/                 offline tests with synthetic landmarks
   smoothing, sharpness matching, identity-strength slider no longer switches blend method halfway.
 - Safety: server-side consent check, "Next visitor" reset, slider values clamped on the server.
 
+**HQ Swap (optional backend)**
+- InsightFace `inswapper_128` behind a Fast/HQ switch, CoreML acceleration, adaptive every-2nd-frame swapping,
+  MediaPipe-based mask and key-point fallback, clear fallback to Fast when models or packages are missing.
+- Project venv moved to Python 3.13 (onnxruntime has no 3.15 build). 13 new tests (31 total).
+
 ## Credits
 
 Face landmarks: Google MediaPipe Face Landmarker. Smoothing: One-Euro filter (Casiez, Roussel & Vogel, 2012).
-Colour transfer: Reinhard et al. (2001). Poisson blending: Pérez, Gangnet & Blake (2003).
+Colour transfer: Reinhard et al. (2001). Optional HQ swap: InsightFace (inswapper_128, buffalo_l; research use only). Poisson blending: Pérez, Gangnet & Blake (2003).
 Code and design: Victoria Yefymenko.

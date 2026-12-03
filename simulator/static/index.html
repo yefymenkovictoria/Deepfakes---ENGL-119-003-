@@ -52,6 +52,16 @@
       <p class="hint">Upload a clear, front-facing photo of <b>a consenting adult</b> (yourself or a teammate). Never a celebrity, a minor, or someone who has not agreed. It stays in memory only.</p>
       <input type="file" id="refFile" accept="image/*">
       <div class="row"><button id="refClear" class="ghost">Remove reference</button><span id="refState" class="hint"></span></div>
+
+      <h2>Backend</h2>
+      <div class="seg" id="backend">
+        <button data-b="fast" class="on">Fast (classical)</button>
+        <button data-b="hq">HQ (InsightFace)</button>
+      </div>
+      <p class="hint" id="fpsByBackend">Fast: &ndash; fps &middot; HQ: &ndash; fps</p>
+      <p class="hint" id="hqNote"></p>
+      <p class="hint warn-text">HQ uses InsightFace's inswapper_128, a neural model released for
+        <b>non-commercial research use only</b> (licence not verified by us; see README). Off by default.</p>
       <label>Identity strength <input type="range" id="strength" min="0" max="1" step="0.05" value="1"></label>
     </div>
 
