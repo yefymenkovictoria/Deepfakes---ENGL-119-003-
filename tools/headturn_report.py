@@ -43,14 +43,64 @@ TURN_SPEED = 120.0          # degrees per second: a brisk but normal head turn
 
 
 # ---------------------------------------------------------------- synthetic geometry
-def _mask_in_frame(pts, size=H.CROP):
-    """Run the swap's own mask code for landmarks `pts`; return it in frame pixels (0..1)."""
+def legacy_hull_mask(mp_pts, M512, cover, size=H.CROP, pose=None):
+    """The mask BEFORE head-turn step 3 (convex hull of the face outline), for comparison."""
+    from simulator.engine import FACE_OVAL
+    k = size / H.CROP
+    oval = cv2.transform(mp_pts[FACE_OVAL][None].astype(np.float32), M512)[0]
+    mask = np.zeros((size, size), np.uint8)
+    cv2.fillConvexPoly(mask, cv2.convexHull(np.round(oval).astype(np.int32)), 255)
+    e = max(3, int(15 * k) | 1)
+    mask = cv2.GaussianBlur(cv2.erode(mask, np.ones((e, e), np.uint8)), (0, 0), 10 * k)
+    return (cv2.min(mask, cover).astype(np.float32) * H.forehead_fade(size)).astype(np.uint8)
+
+
+def far_side_error(pts, frac=0.04):
+    """Simulate MediaPipe's typical mistake on a turned head: the far side's outline points
+    land a little OUTSIDE the real cheek edge (by `frac` of the face width)."""
+    from simulator.engine import FACE_OVAL
+    q = pts.copy()
+    nose_x = pts[1, 0]
+    width = float(pts[:, 0].max() - pts[:, 0].min())
+    pose = estimate_pose(pts, FRAME)
+    if pose is None or abs(pose.yaw) < 5:
+        return q
+    far = [i for i in FACE_OVAL if (pts[i, 0] - nose_x) * np.sign(pose.yaw) < 0]
+    q[far, 0] -= np.sign(pose.yaw) * frac * width
+    return q
+
+
+def _mask_in_frame(pts, size=H.CROP, mask_fn=None, mask_pts=None):
+    """Run a mask function for landmarks `pts`; return the mask in frame pixels (0..1).
+    mask_pts: landmarks the MASK is built from (to simulate landmark errors)."""
+    mask_fn = mask_fn or H.face_mask
     kps = H.mediapipe_keypoints(pts)
     M128 = H.similarity_transform(kps, H._TEMPLATE_128)
     Mc = H.similarity_transform(kps, FFHQ_512 * (size / H.CROP))
-    m = H.face_mask(pts, Mc, H.cover_mask(M128, Mc, size), size)
+    src = pts if mask_pts is None else mask_pts
+    m = mask_fn(src, Mc, H.cover_mask(M128, Mc, size), size, estimate_pose(src, FRAME))
     back = cv2.warpAffine(m, cv2.invertAffineTransform(Mc), FRAME[::-1], flags=cv2.INTER_LINEAR)
     return back.astype(np.float32) / 255.0, Mc
+
+
+def mask_comparison() -> str:
+    """Old (convex hull) vs new (visible triangles + pose trim) mask, exact and noisy landmarks."""
+    rows = ["## mask: before vs after head-turn step 3", "",
+            "Leak = share of the mask's weight that falls OFF the visible face (lower is better). "
+            "'Far-side error' moves the far side's outline points 4% of the face width outwards.", "",
+            "| yaw | leak before | leak after | leak before, far-side error | leak after, far-side error "
+            "| face covered before | face covered after |", "|---|---|---|---|---|---|---|"]
+    for yaw in range(0, 85, 10):
+        pts = project_face(yaw, frame_shape=FRAME)
+        vis = visible_face_mask(yaw=yaw, frame_shape=FRAME) > 0
+        bad = far_side_error(pts)
+        vals = []
+        for fn, mp in ((legacy_hull_mask, None), (H.face_mask, None), (legacy_hull_mask, bad), (H.face_mask, bad)):
+            a, _ = _mask_in_frame(pts, mask_fn=fn, mask_pts=mp)
+            vals.append((float(a[~vis].sum() / max(a.sum(), 1e-6)), float((a[vis] > 0.5).mean())))
+        rows.append(f"| {yaw} | {100*vals[0][0]:.1f}% | {100*vals[1][0]:.1f}% | {100*vals[2][0]:.1f}% | "
+                    f"{100*vals[3][0]:.1f}% | {100*vals[0][1]:.0f}% | {100*vals[1][1]:.0f}% |")
+    return "\n".join(rows) + "\n"
 
 
 def render_textured(yaw=0.0, pitch=0.0, roll=0.0):
@@ -140,6 +190,7 @@ def synthetic_report(mask_fn=None) -> str:
             out.append(f"| {r['angle']:+d} | {r['est']:+.1f} | {100*r['leak']:.1f}% | {r['far_px']:.0f} | "
                        f"{100*r['cover']:.0f}% | {r['slide_px']:.1f} | {mis(r['mis_before'])} | {mis(r['mis_after'])} |")
         out.append("")
+    out.append(mask_comparison())
     return "\n".join(out)
 
 

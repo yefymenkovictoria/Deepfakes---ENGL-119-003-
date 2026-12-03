@@ -44,7 +44,7 @@ from pathlib import Path
 import cv2
 import numpy as np
 
-from .engine import (EYE_L_RING, EYE_R_RING, FACE_OVAL, MOUTH_L, MOUTH_R, NOSE_TIP, match_grain,
+from .engine import (EYE_L_RING, EYE_R_RING, FACE_OVAL, MOUTH_L, MOUTH_R, NOSE_TIP, TRIANGLES_FILLED, match_grain,
                      match_lighting)
 from .landmarks import OneEuro
 from .workers import LatestOnlyWorker
@@ -86,6 +86,13 @@ FAST_CROP = 256           # without the enhancer: the face is only ~180 px on sc
                           # so a 256 crop looks the same and costs 4x fewer pixels
 DETECT_EVERY = 5          # with MediaPipe tracking, InsightFace's detector only refines the
                           # alignment slowly (see _fuse_keypoints), so every 5th frame is enough
+# Face mask settings (px at 512; tuned with tools/headturn_report.py --synthetic, against
+# exact landmarks AND far-side landmarks placed 4 % of the face width too far out):
+MASK_TRIM_FROM = 5.0      # yaw (deg) where the far-side trim starts ...
+MASK_TRIM_FULL = 60.0     # ... and where it reaches its full size
+MASK_FAR_TRIM = 0.03      # far-side cut-back at full turn, as a share of the crop
+MASK_ERODE = (16, 6)      # shrink: 16 px facing the camera, +6 when turned
+MASK_BLUR = (8, 6)        # feather (Gaussian sigma): 8 px facing the camera, +6 when turned
 FRONTAL_DEG = 20.0        # |yaw| and |pitch| below this count as "facing the camera"
 ENHANCE_MIN_INTERVAL = 0.2    # seconds between enhancer runs at the very least: leaves the
                               # GPU free part of the time for the swap network itself
@@ -195,23 +202,72 @@ def default_face_mask_512(size=CROP):
     return cv2.GaussianBlur(m, (0, 0), 12 * k)
 
 
-def face_mask(mp_pts, M512, cover, size=CROP):
+@functools.lru_cache(maxsize=1)
+def _frontal_winding():
+    """Which way round each mesh triangle's corners go when the face looks at the camera.
+    A triangle whose corners go the other way round on screen has turned away (hidden)."""
+    p = project_face(0, 0, 0)
+    t = TRIANGLES_FILLED
+    a, b, c = p[t[:, 0]], p[t[:, 1]], p[t[:, 2]]
+    return np.sign((b[:, 0] - a[:, 0]) * (c[:, 1] - a[:, 1]) - (b[:, 1] - a[:, 1]) * (c[:, 0] - a[:, 0]))
+
+
+def _turn_amount(yaw):
+    """0 when facing the camera, rising to 1 by MASK_TRIM_FULL degrees of yaw."""
+    return float(np.clip((abs(yaw) - MASK_TRIM_FROM) / (MASK_TRIM_FULL - MASK_TRIM_FROM), 0, 1))
+
+
+def face_mask(mp_pts, M512, cover, size=CROP, pose=None):
     """Where the swapped face is shown, in the aligned face crop (uint8, 0..255).
 
-    The face outline (MediaPipe's FACE_OVAL, as a convex hull) warped into the crop,
-    shrunk a little and feathered, limited to where the swap network has output
-    (`cover`), and faded out towards the hairline.
+    1. The face mesh's triangles that FACE THE CAMERA, warped by the same transform as the
+       face. When the head turns, the far cheek's triangles turn away and drop out, so the
+       mask ends at the real cheek edge instead of the outline's convex hull.
+    2. Shrunk and feathered; both grow with the head turn (landmarks are least reliable on
+       the far side, so we stay further inside there).
+    3. Extra trim on the far side only: the mask is cut back by up to 3 % of the crop.
+    4. Limited to where the swap network has output (`cover`), faded out at the hairline.
+    Idea adapted from DeepFaceLab (GPL-3.0): masks from the landmark hull warped with the
+    face (get_image_hull_mask), eroded and blurred in proportion to the face size
+    (blur_image_hull_mask). Visible-triangle culling and the pose-dependent trim are ours.
     """
+    if mp_pts is not None and size > FAST_CROP:
+        # The mask is soft anyway: build it at 256 px (4x fewer pixels) and scale it up.
+        r = FAST_CROP / size
+        small = face_mask(mp_pts, (M512 * r).astype(np.float32),
+                          np.full((FAST_CROP, FAST_CROP), 255, np.uint8), FAST_CROP, pose)
+        big = cv2.resize(small, (size, size), interpolation=cv2.INTER_LINEAR)
+        return cv2.min(big, (cover.astype(np.float32) * forehead_fade(size)).astype(np.uint8))
     k = size / CROP
-    if mp_pts is not None:
-        oval = cv2.transform(mp_pts[FACE_OVAL][None].astype(np.float32), M512)[0]
-        mask = np.zeros((size, size), np.uint8)
-        cv2.fillConvexPoly(mask, cv2.convexHull(np.round(oval).astype(np.int32)), 255)
-        e = max(3, int(15 * k) | 1)
-        mask = cv2.erode(mask, np.ones((e, e), np.uint8))           # stay inside the jaw/hairline
-        mask = cv2.GaussianBlur(mask, (0, 0), 10 * k)
-    else:
-        mask = default_face_mask_512(size)
+    if mp_pts is None:
+        return (cv2.min(default_face_mask_512(size), cover).astype(np.float32) * forehead_fade(size)).astype(np.uint8)
+    q = cv2.transform(mp_pts[None].astype(np.float32), M512)[0]
+    t = TRIANGLES_FILLED
+    a, b, c = q[t[:, 0]], q[t[:, 1]], q[t[:, 2]]
+    area = (b[:, 0] - a[:, 0]) * (c[:, 1] - a[:, 1]) - (b[:, 1] - a[:, 1]) * (c[:, 0] - a[:, 0])
+    try:
+        facing = (np.sign(area) == _frontal_winding()) & (np.abs(area) > 0.5 * k * k)
+    except Exception:                       # no face model to compare with: keep every triangle
+        facing = np.abs(area) > 0.5 * k * k
+    mask = np.zeros((size, size), np.uint8)
+    polys = np.round(q[t[facing]] * 4).astype(np.int32)        # 2 bits of sub-pixel precision
+    for tri in polys:
+        cv2.fillConvexPoly(mask, tri, 255, cv2.LINE_8, 2)
+    yaw = pose.yaw if pose is not None else 0.0
+    turn = _turn_amount(yaw)
+    e = max(3, int((MASK_ERODE[0] + MASK_ERODE[1] * turn) * k) | 1)   # grows with the turn
+    mask = cv2.erode(mask, cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (e, e)))
+    if turn > 0:
+        # Cut back the far edge only: AND the mask with itself shifted towards the near side.
+        dx = int(round(MASK_FAR_TRIM * size * turn)) * (1 if yaw > 0 else -1)
+        if dx != 0:
+            shifted = np.zeros_like(mask)
+            if dx > 0:
+                shifted[:, dx:] = mask[:, :-dx]
+            else:
+                shifted[:, :dx] = mask[:, -dx:]
+            mask = cv2.min(mask, shifted)
+    mask = cv2.GaussianBlur(mask, (0, 0), (MASK_BLUR[0] + MASK_BLUR[1] * turn) * k)
     return (cv2.min(mask, cover).astype(np.float32) * forehead_fade(size)).astype(np.uint8)
 
 
@@ -563,7 +619,7 @@ class HQSwapper:
         cover = cv2.warpAffine(soft_ellipse_128(), A, (size, size), flags=cv2.INTER_LINEAR, borderValue=0)
         c = (cover.astype(np.float32) / 255.0)[..., None]
         face = (up * c + live * (1 - c)).astype(np.uint8)
-        mask = face_mask(mp_pts, M512, cover, size)
+        mask = face_mask(mp_pts, M512, cover, size, (getattr(self, "debug", None) or {}).get("pose"))
         face = self._match_colour(face, live, mask)
         if mp_pts is not None:
             mm = mouth_mask_512(mp_pts, M512, size)[..., None]

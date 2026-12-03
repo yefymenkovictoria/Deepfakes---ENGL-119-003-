@@ -630,3 +630,38 @@ def test_offset_is_learned_only_when_facing_the_camera():
     sw._kp_calls = 0
     sw._keypoints(sample_frame(), project_face(5))
     assert sw._kps_offset is not None
+
+
+# ------------------------------------------------------------------ head turns (step 3: mask)
+def _frame_mask(pts, fn=None, mask_pts=None):
+    import tools.headturn_report as R
+    return R._mask_in_frame(pts, mask_fn=fn, mask_pts=mask_pts)[0]
+
+
+def test_new_mask_leaks_less_than_the_old_hull_when_far_side_landmarks_are_off():
+    import tools.headturn_report as R
+    for yaw in (30, 60):
+        pts = project_face(yaw); vis = visible_face_mask(yaw=yaw) > 0
+        bad = R.far_side_error(pts)
+        leak = lambda a: a[~vis].sum() / a.sum()
+        assert leak(_frame_mask(pts, H.face_mask, bad)) < leak(_frame_mask(pts, R.legacy_hull_mask, bad))
+
+
+def test_far_side_trim_moves_only_the_far_edge():
+    pts = project_face(50)
+    kps = H.mediapipe_keypoints(pts); Mc = H.similarity_transform(kps, H.FFHQ_512 * 0.5)
+    full = np.full((256, 256), 255, np.uint8)
+    pose = estimate_pose(pts, (480, 640))
+    frontal_like = H.face_mask(pts, Mc, full, 256, None) > 128   # no pose: no trim, smaller erosion
+    turned = H.face_mask(pts, Mc, full, 256, pose) > 128
+    cols = lambda m: np.where(m.any(0))[0]
+    assert cols(turned).min() > cols(frontal_like).min() + 3      # far (left) edge pulled in
+    assert abs(int(cols(turned).max()) - int(cols(frontal_like).max())) <= 4   # near edge ~unchanged
+
+
+def test_hidden_triangles_are_left_out_of_the_mask():
+    pts = project_face(75)
+    kps = H.mediapipe_keypoints(pts); Mc = H.similarity_transform(kps, H.FFHQ_512 * 0.5)
+    m = H.face_mask(pts, Mc, np.full((256, 256), 255, np.uint8), 256, estimate_pose(pts, (480, 640)))
+    vis = cv2.warpAffine(visible_face_mask(yaw=75), Mc, (256, 256))
+    assert (m > 200).sum() < 1.05 * (vis > 0).sum()               # no bigger than the visible face
