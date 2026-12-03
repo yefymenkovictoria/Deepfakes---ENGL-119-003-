@@ -58,6 +58,10 @@
         <button data-b="fast" class="on">Fast (classical)</button>
         <button data-b="hq">HQ (InsightFace)</button>
       </div>
+      <div id="hqBox" hidden>
+        <label class="check"><input type="checkbox" id="enh"> Face enhancer (CodeFormer/GFPGAN): sharper skin, eyes, teeth</label>
+        <label>Enhancer blend (0-100) <input type="range" id="enh_blend" min="0" max="100" step="5" value="80"></label>
+      </div>
       <p class="hint" id="fpsByBackend">Fast: &ndash; fps &middot; HQ: &ndash; fps</p>
       <p class="hint" id="hqNote"></p>
       <p class="hint warn-text">HQ uses InsightFace's inswapper_128, a neural model released for

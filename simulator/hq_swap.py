@@ -15,6 +15,8 @@ uses a neural network that was trained to *redraw* a face with someone else's id
   each live frame -> find face + 5 key points (eyes, nose, mouth corners)
                   -> cut out a 128x128 face crop, lined up the same way every time
                   -> inswapper redraws that crop with the reference identity
+                  -> lift it into a 512x512 crop (the layout face enhancers expect)
+                  -> optional enhancer adds skin/eye/teeth detail (enhancer.py)
                   -> paste it back through a soft face-shaped mask.
 
 WHY IT IS IN THE DEMO
@@ -39,9 +41,10 @@ from pathlib import Path
 import cv2
 import numpy as np
 
-from .engine import (CHEEK_L, CHEEK_R, EYE_L_RING, EYE_R_RING, MOUTH_L, MOUTH_R, NOSE_TIP,
-                     oval_mask, match_grain)
+from .engine import (EYE_L_RING, EYE_R_RING, FACE_OVAL, MOUTH_L, MOUTH_R, NOSE_TIP, match_grain)
 from .landmarks import OneEuro
+from .enhancer import FFHQ_512, AsyncEnhancer, EnhancerUnavailable, FaceEnhancer, find_enhancer, \
+    missing_message as enhancer_missing_message
 
 MODELS = Path(__file__).resolve().parent.parent / "models"
 SWAP_MODEL = MODELS / "inswapper_128.onnx"
@@ -59,6 +62,22 @@ _TEMPLATE_128 = np.array([[38.2946, 51.6963], [73.5318, 51.5014], [56.0252, 71.7
 _TEMPLATE_128[:, 0] += 8.0      # the template is for 112 px; a 128 px crop adds 8 px each side
 
 TARGET_FPS = 12           # below this, swap only every 2nd frame and re-use the last face
+CROP = 512                # working size of the aligned face crop (what the enhancer needs)
+
+# Enhancer detail is only re-used where the face looks the same as when the enhancer saw
+# it. Brightness change (0-255) at which re-use fades to zero:
+DETAIL_CHANGE_LIMIT = 14.0
+
+
+def _to3x3(M):
+    return np.vstack([M, [0.0, 0.0, 1.0]])
+
+
+def default_face_mask_512():
+    """Soft face-shaped ellipse in the 512 crop, used when MediaPipe has no landmarks."""
+    m = np.zeros((CROP, CROP), np.uint8)
+    cv2.ellipse(m, (256, 290), (150, 195), 0, 0, 360, 255, -1)
+    return cv2.GaussianBlur(m, (0, 0), 12)
 
 
 class HQUnavailable(RuntimeError):
@@ -182,28 +201,36 @@ class HQSwapper:
             return None
         return self._kps_filter(kps, time.monotonic())
 
-    def render(self, frame, mp_pts=None, strength=1.0):
-        """Swap the face in `frame`. Returns (output, swapped_this_frame: bool)."""
+    def render(self, frame, mp_pts=None, strength=1.0, enhancer=None, enh_blend=0.8):
+        """Swap the face in `frame`. Returns (output, swapped_this_frame: bool).
+
+        enhancer: an AsyncEnhancer (or None for no enhancement); enh_blend 0..1 = how much
+        of its detail to add (the UI's 0-100 slider).
+        """
         if self._latent is None:
             return frame, False
         t_start = time.perf_counter()
         kps = self._keypoints(frame, mp_pts)
         if kps is None:
             return frame, False
-        M = similarity_transform(kps, _TEMPLATE_128)
+        M128 = similarity_transform(kps, _TEMPLATE_128)       # frame -> inswapper's 128 crop
+        M512 = similarity_transform(kps, FFHQ_512)            # frame -> enhancer's 512 crop
         self._frame_no += 1
         reuse = self.every_other and self._last_fake is not None and self._frame_no % 2 == 0
         if reuse:
             fake = self._last_fake            # skip frame: re-use last face, lined up to NEW position
         else:
-            crop = cv2.warpAffine(frame, M, (128, 128), borderValue=0.0)
+            crop = cv2.warpAffine(frame, M128, (128, 128), borderValue=0.0)
             blob = cv2.dnn.blobFromImage(crop, 1.0 / 255.0, (128, 128), (0, 0, 0), swapRB=True)
             names = self.swapper.input_names
             pred = self.swapper.session.run(self.swapper.output_names,
                                             {names[0]: blob, names[1]: self._latent})[0]
             fake = np.clip(255 * pred[0].transpose(1, 2, 0), 0, 255).astype(np.uint8)[:, :, ::-1]
             self._last_fake = fake
-        out = self._paste(frame, fake, M, mp_pts, strength)
+        face, live, mask = self._lift(frame, fake, M128, M512, mp_pts)
+        if enhancer is not None and enh_blend > 0:
+            face = self._add_enhancer_detail(face, enhancer, enh_blend)
+        out = self._paste(frame, face, mask, M512, strength)
         if not reuse:
             # Time the WHOLE frame (detect + swap + paste), averaged over recent frames.
             # Adaptive: if a full swap frame is too slow for TARGET_FPS, swap only every
@@ -214,22 +241,75 @@ class HQSwapper:
             self.every_other = self.swap_ms > 1000.0 / TARGET_FPS
         return out, not reuse
 
-    def _paste(self, frame, fake, M, mp_pts, strength):
-        """Put the 128x128 swapped face back into the full frame, softly."""
-        h, w = frame.shape[:2]
-        IM = cv2.invertAffineTransform(M)
-        back = cv2.warpAffine(fake, IM, (w, h), flags=cv2.INTER_LINEAR, borderValue=0.0)
-        inside = cv2.warpAffine(np.full((128, 128), 255, np.uint8), IM, (w, h), borderValue=0)
-        fw = float(np.linalg.norm(mp_pts[CHEEK_R] - mp_pts[CHEEK_L])) if mp_pts is not None else w / 4
-        inside = cv2.erode(inside, np.ones((max(3, int(0.04 * fw)),) * 2, np.uint8))
+    # -- step A: everything in one aligned 512 x 512 crop ------------------------------
+    def _lift(self, frame, fake128, M128, M512, mp_pts):
+        """Return (swapped face, live face, face mask), all in the aligned 512 crop.
+
+        The 128 px swap result is scaled up into the 512 crop (A = 512-crop <- frame <-
+        128-crop). Outside the area the swap covers, the crop shows the live frame.
+        """
+        A = (_to3x3(M512) @ np.linalg.inv(_to3x3(M128)))[:2].astype(np.float32)
+        live = cv2.warpAffine(frame, M512, (CROP, CROP), flags=cv2.INTER_LINEAR,
+                              borderMode=cv2.BORDER_REPLICATE)
+        up = cv2.warpAffine(fake128, A, (CROP, CROP), flags=cv2.INTER_CUBIC,
+                            borderMode=cv2.BORDER_REPLICATE)
+        cover = cv2.warpAffine(np.full((128, 128), 255, np.uint8), A, (CROP, CROP), borderValue=0)
+        cover = cv2.GaussianBlur(cv2.erode(cover, np.ones((9, 9), np.uint8)), (0, 0), 4)
+        c = (cover.astype(np.float32) / 255.0)[..., None]
+        face = (up * c + live * (1 - c)).astype(np.uint8)
         if mp_pts is not None:
-            # MediaPipe's face outline (already tracked for the Fast mode) gives a tighter,
-            # face-shaped mask than the square crop: no background or hair gets pasted.
-            mask = cv2.min(oval_mask(mp_pts, frame.shape, feather=0.05, erode=0.03), inside)
+            oval = cv2.transform(mp_pts[FACE_OVAL][None].astype(np.float32), M512)[0]
+            mask = np.zeros((CROP, CROP), np.uint8)
+            cv2.fillConvexPoly(mask, cv2.convexHull(np.round(oval).astype(np.int32)), 255)
+            mask = cv2.erode(mask, np.ones((15, 15), np.uint8))        # stay inside the jaw/hairline
+            mask = cv2.GaussianBlur(mask, (0, 0), 10)
         else:
-            mask = cv2.GaussianBlur(inside, (0, 0), max(2.0, 0.05 * fw))
-        back = match_grain(back, frame, mask)         # a 128 px face is too clean when upscaled
-        a = (mask.astype(np.float32) / 255.0 * float(np.clip(strength, 0, 1)))[..., None]
+            mask = default_face_mask_512()
+        return face, live, cv2.min(mask, cover)
+
+    # -- step B: enhancer detail ----------------------------------------------------------
+    def _add_enhancer_detail(self, face, enhancer, blend):
+        """Add the latest enhancer detail where the face has not changed since it was enhanced.
+
+        detail = enhanced - its input. Where today's face differs from that input (mouth
+        moved, blink), the old detail would draw ghost teeth/eyelids, so it fades out there.
+        """
+        enhancer.submit(face)                 # worker takes the newest face when it is free
+        res = enhancer.latest()
+        if res is None:
+            return face
+        inp, enhanced, _ = res
+        f = face.astype(np.float32)
+        detail = enhanced.astype(np.float32) - inp.astype(np.float32)
+        g_now = cv2.GaussianBlur(cv2.cvtColor(face, cv2.COLOR_BGR2GRAY), (0, 0), 3).astype(np.float32)
+        g_then = cv2.GaussianBlur(cv2.cvtColor(inp, cv2.COLOR_BGR2GRAY), (0, 0), 3).astype(np.float32)
+        change = cv2.GaussianBlur(np.abs(g_now - g_then), (0, 0), 6)
+        keep = np.clip(1.0 - change / DETAIL_CHANGE_LIMIT, 0, 1)[..., None]
+        return np.clip(f + float(blend) * keep * detail, 0, 255).astype(np.uint8)
+
+    # -- step C: back into the video frame ------------------------------------------------
+    def _paste(self, frame, face, mask, M512, strength):
+        """Inverse-warp the 512 crop back into the frame through the feathered mask.
+
+        The crop is usually ~3x bigger than the face on screen. Shrinking it with a proper
+        area filter BEFORE warping avoids aliasing, which would otherwise shimmer.
+        """
+        h, w = frame.shape[:2]
+        scale = float(np.sqrt(abs(np.linalg.det(M512[:, :2]))))     # crop px per frame px
+        M = M512.copy()
+        if scale > 1.3:
+            size = max(16, int(round(CROP / scale)))
+            k = size / CROP
+            face = cv2.resize(face, (size, size), interpolation=cv2.INTER_AREA)
+            mask = cv2.resize(mask, (size, size), interpolation=cv2.INTER_AREA)
+            M = (M * k).astype(np.float32)
+        else:
+            size = CROP
+        IM = cv2.invertAffineTransform(M)
+        back = cv2.warpAffine(face, IM, (w, h), flags=cv2.INTER_LINEAR, borderMode=cv2.BORDER_REPLICATE)
+        m = cv2.warpAffine(mask, IM, (w, h), flags=cv2.INTER_LINEAR, borderValue=0)
+        back = match_grain(back, frame, m)            # upscaled faces are too clean
+        a = (m.astype(np.float32) / 255.0 * float(np.clip(strength, 0, 1)))[..., None]
         return np.clip(frame * (1 - a) + back * a, 0, 255).astype(np.uint8)
 
 
@@ -240,12 +320,14 @@ class HQManager:
     While it loads, frames keep using the Fast swap so the video never freezes.
     """
 
-    def __init__(self, factory=HQSwapper):
+    def __init__(self, factory=HQSwapper, enh_factory=None):
         self._factory = factory
         self._lock = threading.Lock()
         self.state, self.reason, self.swapper = "off", None, None
         self._source_ref = None              # which Reference the identity was computed from
         self.source_error = None             # e.g. "no face found in the reference photo"
+        self._enh_factory = enh_factory
+        self.enh_state, self.enh_reason, self.enhancer = "off", None, None
 
     def ensure_loading(self):
         with self._lock:
@@ -270,10 +352,35 @@ class HQManager:
                 self.state = "unavailable"
                 self.reason = str(e) if isinstance(e, HQUnavailable) else f"HQ failed to load: {e}"
 
+    def ensure_enhancer(self):
+        """Start loading the face enhancer (once). Missing model -> clear message, no crash."""
+        with self._lock:
+            if self.enh_state != "off":
+                return
+            if self._enh_factory is None and find_enhancer() is None:
+                self.enh_state, self.enh_reason = "unavailable", enhancer_missing_message()
+                return
+            self.enh_state = "loading"
+        threading.Thread(target=self._load_enhancer, daemon=True).start()
+
+    def _load_enhancer(self):
+        try:
+            enh = (self._enh_factory or (lambda: AsyncEnhancer(FaceEnhancer())))()
+            with self._lock:
+                self.enhancer, self.enh_state, self.enh_reason = enh, "ready", None
+        except Exception as e:
+            with self._lock:
+                self.enh_state = "unavailable"
+                self.enh_reason = str(e) if isinstance(e, EnhancerUnavailable) else f"Enhancer failed to load: {e}"
+
     def status(self) -> dict:
+        enh = self.enhancer
         return {"state": self.state, "reason": self.reason,
                 "providers": getattr(self.swapper, "providers", None),
-                "every_other": bool(getattr(self.swapper, "every_other", False))}
+                "every_other": bool(getattr(self.swapper, "every_other", False)),
+                "enhancer": {"state": self.enh_state, "reason": self.enh_reason,
+                             "model": getattr(getattr(enh, "enhancer", None), "name", None),
+                             "ms": round(getattr(enh, "ms", 0.0))}}
 
     def sync_source(self, reference) -> bool:
         """Make sure the swapper's identity matches the current reference photo."""
@@ -287,6 +394,8 @@ class HQManager:
             return False
         if reference is not self._source_ref:
             self._source_ref = reference
+            if self.enhancer is not None:
+                self.enhancer.reset()
             ok = sw.set_source(reference.image)
             self.source_error = None if ok else "HQ could not find a face in the reference photo"
         return sw.has_source
@@ -295,5 +404,7 @@ class HQManager:
         """Drop the identity fingerprint (Remove reference / Next visitor)."""
         if self.swapper is not None:
             self.swapper.clear_source()
+        if self.enhancer is not None:
+            self.enhancer.reset()            # its last face crop belongs to the old visitor
         self._source_ref = None
         self.source_error = None

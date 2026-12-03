@@ -175,7 +175,7 @@ def clear_reference():
     return jsonify(ok=True)
 
 
-def _render_hq(img, pts, prm):
+def _render_hq(img, pts, prm, enhance=False, enh_blend=0.8):
     """Try the optional HQ (InsightFace) swap. Returns (frame or None, note for the UI).
 
     None means "fall back to the Fast swap"; the note says why (loading, missing model...).
@@ -189,8 +189,20 @@ def _render_hq(img, pts, prm):
     base = img
     if prm.has_edits() and pts is not None:      # forge sliders still work: reshape first, then swap
         base = _engine._reshape_live(img, pts, edit_landmarks(pts, prm))
-    out, _ = _hq.swapper.render(base, pts, prm.swap_strength)
-    return out, ("swapping every 2nd frame to keep up" if st["every_other"] else "")
+    notes = []
+    enhancer = None
+    if enhance:
+        _hq.ensure_enhancer()                    # loads in the background the first time
+        if _hq.enh_state == "ready":
+            enhancer = _hq.enhancer
+        elif _hq.enh_state == "loading":
+            notes.append("enhancer loading (first time ~20 s, then ~3 s)...")
+        else:
+            notes.append(_hq.enh_reason or "enhancer unavailable")
+    out, _ = _hq.swapper.render(base, pts, prm.swap_strength, enhancer=enhancer, enh_blend=enh_blend)
+    if st["every_other"]:
+        notes.append("swapping every 2nd frame to keep up")
+    return out, "; ".join(notes)
 
 
 @app.post("/api/frame")
@@ -211,7 +223,9 @@ def frame():
     with _lock:
         t0 = time.perf_counter()
         pts = t.track(img, time.monotonic() - _t0)
-        out, note = (_render_hq(img, pts, prm) if want_hq else (None, ""))
+        enhance = request.args.get("enh") == "1"
+        enh_blend = _num(request.args, "enh_blend", 80, 0, 100) / 100.0
+        out, note = (_render_hq(img, pts, prm, enhance, enh_blend) if want_hq else (None, ""))
         used = "hq" if out is not None else "fast"
         if out is None:
             out = _engine.render(img, pts, prm)

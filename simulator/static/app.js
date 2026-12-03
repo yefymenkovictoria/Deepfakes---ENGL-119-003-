@@ -7,7 +7,7 @@
 // frames, instead of queueing up a backlog that would make the video lag further and further behind.
 const $ = (id) => document.getElementById(id);
 const SEND_W = 480, JPEG_Q = 0.8;
-const sliders = ["smile","brow","eyes","jaw","nose","lips","smooth","strength"];
+const sliders = ["smile","brow","eyes","jaw","nose","lips","smooth","strength","enh_blend"];
 const defaults = Object.fromEntries(sliders.map(s => [s, $(s).value]));
 let token = null, mode = "forge", compare = false, running = false, stream = null;
 let backend = "fast";                       // swap backend: "fast" (classical) or "hq" (InsightFace, optional)
@@ -43,7 +43,7 @@ $("start").onclick = async () => {
 };
 
 function params(){
-  const q = new URLSearchParams({mode, backend});
+  const q = new URLSearchParams({mode, backend, enh: $("enh").checked ? "1" : "0"});
   sliders.forEach(s => q.set(s, $(s).value));
   return q.toString();
 }
@@ -86,6 +86,7 @@ const sleep = (ms) => new Promise(r => setTimeout(r, ms));
 document.querySelectorAll("#backend button").forEach(b => b.onclick = () => {
   backend = b.dataset.b;
   document.querySelectorAll("#backend button").forEach(x => x.classList.toggle("on", x===b));
+  $("hqBox").hidden = backend !== "hq";            // enhancer controls only make sense for HQ
   if(backend==="hq") $("hqNote").textContent = "Starting HQ (first load takes ~10 s)...";
 });
 document.querySelectorAll("#mode button").forEach(b => b.onclick = () => {
@@ -116,6 +117,7 @@ $("endSession").onclick = async () => {
   [out, orig].forEach(c => c.getContext("2d").clearRect(0,0,c.width,c.height));
   sliders.forEach(s => $(s).value = defaults[s]);
   backend = "fast";                                  // HQ is off by default for every new visitor
+  $("enh").checked = false; $("hqBox").hidden = true;
   document.querySelectorAll("#backend button").forEach(x => x.classList.toggle("on", x.dataset.b==="fast"));
   $("hqNote").textContent = "";
   $("agree").checked = false; $("start").disabled = true;

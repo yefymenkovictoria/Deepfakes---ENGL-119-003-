@@ -9,3 +9,4 @@ models/*.onnx
 .pytest_cache/
 models/*.part
 models/buffalo_l/
+models/.coreml_cache/

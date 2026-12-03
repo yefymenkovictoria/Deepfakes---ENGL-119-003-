@@ -36,6 +36,7 @@ class FakeSwapper:
         self.renders = 0
         self.has_source = False
         self.cleared = False
+        self.last_enhancer = "never called"
 
     def set_source(self, img):
         self.has_source = True
@@ -45,8 +46,9 @@ class FakeSwapper:
         self.has_source = False
         self.cleared = True
 
-    def render(self, frame, pts, strength):
+    def render(self, frame, pts, strength, enhancer=None, enh_blend=0.8):
         self.renders += 1
+        self.last_enhancer = enhancer
         return 255 - frame, True
 
 
@@ -197,3 +199,113 @@ def test_real_hq_model_loads_and_is_safe_without_source():
     f = sample_frame()
     out, swapped = sw.render(f, None, 1.0)
     assert out is f and not swapped                  # no reference identity -> nothing changes
+
+
+# ------------------------------------------------------------------ face enhancer (step 1)
+import simulator.enhancer as E
+
+
+class FakeAsyncEnhancer:
+    """Stands in for AsyncEnhancer (no 377 MB model needed)."""
+    def __init__(self): self.resets = 0; self.enhancer = type("N", (), {"name": "fake"})(); self.ms = 1.0
+    def submit(self, crop): pass
+    def latest(self): return None
+    def reset(self): self.resets += 1
+
+
+def _manager_with(enh_factory):
+    mgr = H.HQManager(factory=FakeSwapper, enh_factory=enh_factory)
+    mgr.ensure_loading()
+    for _ in range(100):
+        if mgr.state == "ready":
+            break
+        time.sleep(0.01)
+    return mgr
+
+
+def _wait(pred):
+    for _ in range(200):
+        if pred():
+            return True
+        time.sleep(0.01)
+    return False
+
+
+def test_enhancer_missing_shows_message_and_hq_keeps_running(monkeypatch, tmp_path):
+    monkeypatch.setattr(E, "MODELS", tmp_path)                    # no codeformer/gfpgan here
+    A._hq = _manager_with(None)
+    c, h = _client_with_reference()
+    r = c.post("/api/frame?mode=swap&backend=hq&enh=1", data=_jpg(), headers=h)
+    assert r.headers["X-Backend"] == "hq"                         # swap still runs
+    assert "codeformer.onnx" in r.headers["X-HQ-Note"]
+    assert A._hq.swapper.last_enhancer is None
+    with pytest.raises(E.EnhancerUnavailable):
+        E.FaceEnhancer()
+
+
+def test_enhancer_toggle_passes_enhancer_only_when_on():
+    A._hq = _manager_with(FakeAsyncEnhancer)
+    c, h = _client_with_reference()
+    c.post("/api/frame?mode=swap&backend=hq&enh=1", data=_jpg(), headers=h)    # starts loading
+    assert _wait(lambda: A._hq.enh_state == "ready")
+    c.post("/api/frame?mode=swap&backend=hq&enh=1&enh_blend=40", data=_jpg(), headers=h)
+    assert isinstance(A._hq.swapper.last_enhancer, FakeAsyncEnhancer)
+    c.post("/api/frame?mode=swap&backend=hq&enh=0", data=_jpg(), headers=h)
+    assert A._hq.swapper.last_enhancer is None
+
+
+def test_next_visitor_resets_enhancer():
+    A._hq = _manager_with(FakeAsyncEnhancer)
+    A._hq.ensure_enhancer(); assert _wait(lambda: A._hq.enh_state == "ready")
+    c, h = _client_with_reference()
+    c.post("/api/session/end", headers=h)
+    assert A._hq.enhancer.resets >= 1
+
+
+def test_async_enhancer_drops_results_from_before_reset():
+    gate = __import__("threading").Event()
+    class Slow:
+        name = "slow"
+        def enhance(self, crop): gate.wait(2); return 255 - crop
+    ae = E.AsyncEnhancer(Slow())
+    ae.submit(np.zeros((8, 8, 3), np.uint8))
+    time.sleep(0.05)                 # worker is now busy with the old visitor's face
+    ae.reset()
+    gate.set()
+    time.sleep(0.1)
+    assert ae.latest() is None       # the old face never comes back
+    ae.submit(np.zeros((8, 8, 3), np.uint8))
+    assert _wait(lambda: ae.latest() is not None)
+    ae.close()
+
+
+def test_enhancer_detail_only_where_face_unchanged():
+    face = np.full((512, 512, 3), 120, np.uint8)
+    inp = face.copy()
+    enhanced = np.full((512, 512, 3), 140, np.uint8)               # "+20 detail" everywhere
+    class Latest:
+        def submit(self, c): pass
+        def latest(self): return (inp, enhanced, 1)
+    now = face.copy()
+    now[:, 300:] = 200                                             # right side changed (mouth moved)
+    out = H.HQSwapper._add_enhancer_detail(None, now, Latest(), 1.0)
+    assert abs(int(out[256, 100, 0]) - 140) <= 1                   # unchanged area: full detail
+    assert abs(int(out[256, 450, 0]) - 200) <= 1                   # changed area: no ghost detail
+    half = H.HQSwapper._add_enhancer_detail(None, face, Latest(), 0.5)
+    assert abs(int(half[256, 100, 0]) - 130) <= 1                  # blend slider scales it
+
+
+def test_512_pipeline_round_trip_is_aligned():
+    # If the "swap" returns the face unchanged, lifting to 512 and pasting back must
+    # reproduce the frame: proves the crop/inverse-warp maths line up.
+    f = cv2.resize(sample_frame(), (480, 360))
+    kps = np.array([[200, 150], [280, 150], [240, 190], [210, 230], [270, 230]], np.float32)
+    sw = H.HQSwapper.__new__(H.HQSwapper)
+    M128 = H.similarity_transform(kps, H._TEMPLATE_128)
+    M512 = H.similarity_transform(kps, H.FFHQ_512)
+    fake = cv2.warpAffine(f, M128, (128, 128))
+    face, live, mask = sw._lift(f, fake, M128, M512, None)
+    out = sw._paste(f, face, mask, M512, 1.0)
+    m = cv2.warpAffine(mask, cv2.invertAffineTransform(M512), (480, 360)) > 200
+    assert m.sum() > 500
+    assert np.abs(out[m].astype(int) - f[m].astype(int)).mean() < 6   # only resampling blur + grain
