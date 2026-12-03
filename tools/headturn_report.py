@@ -53,6 +53,42 @@ def _mask_in_frame(pts, size=H.CROP):
     return back.astype(np.float32) / 255.0, Mc
 
 
+def render_textured(yaw=0.0, pitch=0.0, roll=0.0):
+    """The average face with a colour pattern fixed to its surface (synthetic, no real person)."""
+    from simulator.engine import TRIANGLES_FILLED
+    from simulator.headpose import canonical_face, rotation
+    V = canonical_face()
+    p = project_face(yaw, pitch, roll, frame_shape=FRAME)
+    img = np.full(FRAME + (3,), 40, np.uint8)
+    depth = (V @ rotation(yaw, pitch, roll).T)[TRIANGLES_FILLED].mean(1)[:, 2]
+    for k in np.argsort(-depth):                             # far triangles first, near ones on top
+        t = TRIANGLES_FILLED[k]
+        c = V[t].mean(0)
+        col = (int(128 + 120 * np.sin(c[0] * 1.3)), int(128 + 120 * np.sin(c[1] * 1.1)),
+               int(128 + 100 * np.cos(c[0] * 0.7 + c[1] * 0.9)))
+        cv2.fillConvexPoly(img, np.round(p[t]).astype(np.int32), col)
+    return img, p
+
+
+def catch_up_mismatch(yaw, step):
+    """Mean colour mismatch in the 128 crop between a one-frame-old face and the face now,
+    without and with the catch-up warp (blurred slightly: we care about face-scale shifts)."""
+    from simulator.meshwarp import WARP_POINTS
+    sw = H.HQSwapper.__new__(H.HQSwapper)
+    sw._warp = None
+    (fa, pa), (fb, pb) = render_textured(yaw), render_textured(yaw + step)
+    Ma = H.similarity_transform(H.mediapipe_keypoints(pa), H._TEMPLATE_128)
+    Mb = H.similarity_transform(H.mediapipe_keypoints(pb), H._TEMPLATE_128)
+    ca, cb = cv2.warpAffine(fa, Ma, (128, 128)), cv2.warpAffine(fb, Mb, (128, 128))
+    sa = cv2.transform(pa[WARP_POINTS][None], Ma)[0]
+    sb = cv2.transform(pb[WARP_POINTS][None], Mb)[0]
+    fixed = sw._catch_up(ca, sa, sb)
+    inside = cv2.erode((cv2.cvtColor(cb, cv2.COLOR_BGR2GRAY) != 40).astype(np.uint8), np.ones((9, 9), np.uint8)) > 0
+    g = lambda x: cv2.GaussianBlur(x, (0, 0), 2.0).astype(np.float32)
+    d = lambda x: float(np.abs(g(x) - g(cb))[inside].mean())
+    return d(ca), d(fixed)
+
+
 def _crop_point(Mc, p):
     return cv2.transform(np.float32(p)[None, None], Mc)[0, 0]
 
@@ -83,8 +119,9 @@ def synthetic_rows(axis="yaw", angles=range(0, 85, 5), mask_fn=None):
         scale = float(np.sqrt(abs(np.linalg.det(Mc[:, :2]))))               # crop px per frame px
         slide = float(np.linalg.norm(_crop_point(Mc2, p2[1]) - _crop_point(Mc, pts[1]))) / scale
         est = estimate_pose(pts, FRAME)
+        before, after = catch_up_mismatch(a, step) if axis == "yaw" else (float("nan"), float("nan"))
         rows.append(dict(angle=a, leak=leak, far_px=far, cover=cover, slide_px=slide,
-                         est=getattr(est, axis)))
+                         est=getattr(est, axis), mis_before=before, mis_after=after))
     return rows
 
 
@@ -96,10 +133,12 @@ def synthetic_report(mask_fn=None) -> str:
            "that is one frame old).", ""]
     for axis, angles in (("yaw", range(0, 85, 5)), ("pitch", range(-40, 45, 10)), ("roll", range(0, 50, 10))):
         out += [f"## {axis}", "", "| angle | pose estimate | mask off the face | far-side overshoot (px) "
-                "| visible face covered | slide per frame (px) |", "|---|---|---|---|---|---|"]
+                "| visible face covered | slide per frame (px) | old-face mismatch | after catch-up |",
+                "|---|---|---|---|---|---|---|---|"]
         for r in synthetic_rows(axis, angles, mask_fn):
+            mis = lambda v: "-" if v != v else f"{v:.1f}"
             out.append(f"| {r['angle']:+d} | {r['est']:+.1f} | {100*r['leak']:.1f}% | {r['far_px']:.0f} | "
-                       f"{100*r['cover']:.0f}% | {r['slide_px']:.1f} |")
+                       f"{100*r['cover']:.0f}% | {r['slide_px']:.1f} | {mis(r['mis_before'])} | {mis(r['mis_after'])} |")
         out.append("")
     return "\n".join(out)
 

@@ -573,3 +573,60 @@ def test_debug_view_is_off_unless_asked():
     plain = c.post("/api/frame?mode=swap&backend=hq", data=_jpg(), headers=h).data
     dbg = c.post("/api/frame?mode=swap&backend=hq&debug=1", data=_jpg(), headers=h).data
     assert plain != dbg
+
+
+# ------------------------------------------------------------------ head turns (step 2: alignment)
+def _corners(M, size=128):
+    """Where the crop's corners land in the frame (what a viewer would see jump)."""
+    return cv2.transform(np.float32([[0, 0], [size, 0], [size, size], [0, size]])[None],
+                         cv2.invertAffineTransform(M))[0]
+
+
+def test_transform_filter_removes_jitter_but_follows_motion():
+    f = H.TransformFilter()
+    rng = np.random.default_rng(1)
+    kps0 = H.mediapipe_keypoints(project_face(0))
+    raw, smooth = [], []
+    for i in range(300):                                      # head still, landmarks jitter 1.5 px
+        M = H.similarity_transform(kps0 + rng.normal(0, 1.5, kps0.shape).astype(np.float32), H._TEMPLATE_128)
+        raw.append(_corners(M)); smooth.append(_corners(f(M, i / 25, 128)))
+    assert np.std(smooth[50:], 0).mean() < 0.5 * np.std(raw[50:], 0).mean()
+    f.reset()
+    for i in range(50):                                       # head moves steadily, 100 px/s
+        kps = kps0 + np.float32([4 * i, 0])
+        out = f(H.similarity_transform(kps, H._TEMPLATE_128), i / 25, 128)
+    assert np.abs(_corners(out) - _corners(H.similarity_transform(kps, H._TEMPLATE_128))).mean() < 2.5
+
+
+def test_transform_filter_keeps_a_still_transform():
+    f = H.TransformFilter()
+    M = H.similarity_transform(H.mediapipe_keypoints(project_face(10, 5, 20)), H._TEMPLATE_128)
+    for i in range(5):
+        out = f(M, i / 25, 128)
+    assert np.allclose(out, M, atol=1e-3)
+
+
+def test_catch_up_moves_old_face_to_new_landmarks():
+    sw = H.HQSwapper.__new__(H.HQSwapper); sw._warp = None
+    img = np.zeros((128, 128, 3), np.uint8); cv2.circle(img, (64, 70), 6, (255, 255, 255), -1)
+    from simulator.meshwarp import WARP_POINTS
+    p0 = project_face(0); M0 = H.similarity_transform(H.mediapipe_keypoints(p0), H._TEMPLATE_128)
+    then = cv2.transform(p0[WARP_POINTS][None], M0)[0]
+    assert sw._catch_up(img, then, then) is img                 # nothing moved: untouched
+    moved = sw._catch_up(img, then, then + np.float32([5, 0]))   # everything 5 px right
+    xs = np.where(moved[..., 0] > 128)[1]
+    assert 66 < xs.mean() < 72                                   # the dot followed (64 -> ~69)
+
+
+def test_offset_is_learned_only_when_facing_the_camera():
+    sw = H.HQSwapper.__new__(H.HQSwapper)
+    sw.analysis = type("D", (), {"det_model": type("M", (), {"detect": staticmethod(
+        lambda f, max_num=1: (np.ones((1, 5)), (H.mediapipe_keypoints(project_face(40)) + 3)[None]))})()})()
+    sw._kp_calls = 0
+    sw.debug = {"pose": estimate_pose(project_face(40), (480, 640))}       # turned 40 degrees
+    sw._keypoints(sample_frame(), project_face(40))
+    assert getattr(sw, "_kps_offset", None) is None
+    sw.debug = {"pose": estimate_pose(project_face(5), (480, 640))}        # facing the camera
+    sw._kp_calls = 0
+    sw._keypoints(sample_frame(), project_face(5))
+    assert sw._kps_offset is not None

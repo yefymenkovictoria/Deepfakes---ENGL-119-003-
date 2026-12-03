@@ -48,7 +48,8 @@ from .engine import (EYE_L_RING, EYE_R_RING, FACE_OVAL, MOUTH_L, MOUTH_R, NOSE_T
                      match_lighting)
 from .landmarks import OneEuro
 from .workers import LatestOnlyWorker
-from .headpose import estimate_pose
+from .headpose import estimate_pose, project_face
+from .meshwarp import MeshWarp, WARP_POINTS
 from .enhancer import FFHQ_512, AsyncEnhancer, EnhancerUnavailable, FaceEnhancer, find_enhancer, \
     missing_message as enhancer_missing_message, ENHANCERS, COREML_CACHE, DEFAULT_KIND as DEFAULT_ENHANCER
 
@@ -85,6 +86,7 @@ FAST_CROP = 256           # without the enhancer: the face is only ~180 px on sc
                           # so a 256 crop looks the same and costs 4x fewer pixels
 DETECT_EVERY = 5          # with MediaPipe tracking, InsightFace's detector only refines the
                           # alignment slowly (see _fuse_keypoints), so every 5th frame is enough
+FRONTAL_DEG = 20.0        # |yaw| and |pitch| below this count as "facing the camera"
 ENHANCE_MIN_INTERVAL = 0.2    # seconds between enhancer runs at the very least: leaves the
                               # GPU free part of the time for the swap network itself
 
@@ -286,6 +288,52 @@ def similarity_transform(src, dst):
     return np.hstack([scale * R, t[:, None]]).astype(np.float32)
 
 
+class TransformFilter:
+    """One-Euro smoothing of a similarity transform's PARAMETERS (not of the points).
+
+    A similarity transform = where the crop's centre is, how much it is turned, how big.
+    Smoothing those four numbers (rather than five noisy points) keeps the crop from
+    jumping or wobbling, while a fast head movement still passes with little lag.
+    Idea adapted from DeepFaceLab (GPL-3.0), get_averaged_transform_mat, which averages a
+    crop's centre, diagonal directions and size over neighbouring frames; we use a causal
+    One-Euro filter instead, because a live demo cannot look at future frames.
+    """
+
+    # min_cutoff 0.5 Hz, beta 4: jitter of the crop corners falls to ~30 % of the raw value,
+    # lag at 100 px/s is ~1.5 px (measured). Lag does not move the face on screen (the crop
+    # and the paste-back use the same transform); it only shifts what the network sees.
+    def __init__(self, min_cutoff=0.5, beta=4.0):
+        self._f = OneEuro(min_cutoff=min_cutoff, beta=beta)
+        self._angle = None
+        self._unit = None
+
+    def reset(self):
+        self._f.reset()
+        self._angle = None
+        self._unit = None
+
+    def __call__(self, M, t, size):
+        """M: frame -> crop (2x3) whose crop is size x size px. Returns the smoothed M."""
+        a, b = float(M[0, 0]), float(M[1, 0])
+        scale = float(np.hypot(a, b))
+        angle = float(np.arctan2(b, a))
+        if self._angle is not None:                 # unwrap: 179 deg -> -179 deg is a small step
+            angle = self._angle + (angle - self._angle + np.pi) % (2 * np.pi) - np.pi
+        centre = cv2.invertAffineTransform(M) @ np.array([size / 2, size / 2, 1.0])   # in frame px
+        if self._unit is None:                       # fixed while tracking: half the first crop, in
+            self._unit = size / 2 / scale            # frame px (so all four numbers are ~1 in size)
+        unit = self._unit
+        x = np.array([[centre[0] / unit], [centre[1] / unit], [angle], [np.log(scale)]], np.float64)
+        y = self._f(x, t)[:, 0]
+        self._angle = float(y[2])
+        scale, angle = float(np.exp(y[3])), float(y[2])
+        cx, cy = y[0] * unit, y[1] * unit
+        c, s = scale * np.cos(angle), scale * np.sin(angle)
+        tx = size / 2 - (c * cx - s * cy)
+        ty = size / 2 - (s * cx + c * cy)
+        return np.array([[c, -s, tx], [s, c, ty]], np.float32)
+
+
 def mediapipe_keypoints(p):
     """InsightFace-style 5 points from MediaPipe landmarks, ordered left-to-right on screen."""
     eyes = sorted([p[EYE_L_RING].mean(0), p[EYE_R_RING].mean(0)], key=lambda q: q[0])
@@ -319,7 +367,9 @@ class HQSwapper:
         self.model_name = swap_model_path().name
         self.swapper = get_model(str(swap_model_path()), providers=coreml_mlprogram(self.providers))
         self._latent = None                  # reference identity, in the swap model's format
-        self._kps_filter = OneEuro(min_cutoff=1.0, beta=0.05)   # steadier crop = less flicker
+        self._M128_filter = TransformFilter()       # steadier crops = steadier network input
+        self._Mc_filter = TransformFilter()
+        self._warp = None                            # MeshWarp, made on first use
         # The swap network in a background thread; job = aligned 128x128 crop of the live face.
         self._net = LatestOnlyWorker(self._run_net, name="face-swap")
         self._lost_at = None                 # when the face disappeared (for the grace period)
@@ -346,7 +396,8 @@ class HQSwapper:
         self._prev_face = None               # last swapped face crop: belongs to the old visitor
         self._colour_ema = None
         self._kps_offset = None
-        self._kps_filter.reset()
+        self._M128_filter.reset()
+        self._Mc_filter.reset()
 
     @property
     def has_source(self) -> bool:
@@ -366,13 +417,18 @@ class HQSwapper:
             bboxes, kpss = self.analysis.det_model.detect(frame, max_num=1)
             det = kpss[0].astype(np.float32) if bboxes.shape[0] and kpss is not None else None
         if mp_pts is not None:
-            kps = self._fuse_keypoints(det, mediapipe_keypoints(mp_pts))
+            pose = (getattr(self, "debug", None) or {}).get("pose")
+            frontal = pose is None or (abs(pose.yaw) < FRONTAL_DEG and abs(pose.pitch) < FRONTAL_DEG)
+            # Learn the MediaPipe -> InsightFace correction only from near-frontal frames:
+            # it is measured in eye distances, and eye distance shrinks when the head turns.
+            kps = self._fuse_keypoints(det if frontal else None, mediapipe_keypoints(mp_pts))
         elif det is not None:
             kps = det
         else:
-            self._kps_filter.reset()
+            self._M128_filter.reset()
+            self._Mc_filter.reset()
             return None
-        return self._kps_filter(kps, time.monotonic())
+        return kps
 
     def _fuse_keypoints(self, det, mp):
         """Steady AND correctly placed key points.
@@ -398,8 +454,13 @@ class HQSwapper:
         """Average time of one swap-network run (shown as a hint in the UI)."""
         return self._net.ms
 
-    def _run_net(self, crop128):
-        """Background thread: the swap network itself (128x128 crop in -> 128x128 face out)."""
+    def _run_net(self, job):
+        """Background thread: the swap network itself (128x128 crop in -> 128x128 face out).
+
+        job = (crop, landmarks in that crop or None); the landmarks travel with the result
+        so the face can be moved to where the landmarks are by the time it is pasted.
+        """
+        crop128, crop_pts = job if isinstance(job, tuple) else (job, None)
         latent = self._latent
         if latent is None:
             raise RuntimeError("no reference identity")     # worker drops the job
@@ -407,7 +468,21 @@ class HQSwapper:
         names = self.swapper.input_names
         pred = self.swapper.session.run(self.swapper.output_names,
                                         {names[0]: blob, names[1]: latent})[0]
-        return np.clip(255 * pred[0].transpose(1, 2, 0), 0, 255).astype(np.uint8)[:, :, ::-1]
+        fake = np.clip(255 * pred[0].transpose(1, 2, 0), 0, 255).astype(np.uint8)[:, :, ::-1]
+        return fake, crop_pts
+
+    def _catch_up(self, fake, then_pts, now_pts):
+        """Move a face made from an earlier frame to where the landmarks are now (meshwarp.py).
+        Fixes the ~4 px slide of the async swap during a head turn (measured)."""
+        if then_pts is None or now_pts is None:
+            return fake
+        if float(np.abs(now_pts - then_pts).max()) < 0.3:     # nothing moved: skip the work
+            return fake
+        if self._warp is None:
+            frontal = project_face(0, 0, 0)
+            M0 = similarity_transform(mediapipe_keypoints(frontal), _TEMPLATE_128)
+            self._warp = MeshWarp(cv2.transform(frontal[WARP_POINTS][None], M0)[0], 128)
+        return self._warp.warp(fake, then_pts, now_pts)
 
     def _is_new_target(self, kps) -> bool:
         """Did the face jump so far / change size so much since last frame that it is
@@ -446,19 +521,24 @@ class HQSwapper:
         if self._is_new_target(kps):
             self._net.reset()
             self._prev_face = None
-        M128 = similarity_transform(kps, _TEMPLATE_128)       # frame -> inswapper's 128 crop
         use_enh = enhancer is not None and enh_blend > 0
         size = CROP if use_enh else FAST_CROP
-        Mc = similarity_transform(kps, FFHQ_512 * (size / CROP))  # frame -> aligned face crop
+        # frame -> inswapper's 128 crop, and frame -> aligned face crop; each smoothed over time
+        M128 = self._M128_filter(similarity_transform(kps, _TEMPLATE_128), now, 128)
+        Mc = self._Mc_filter(similarity_transform(kps, FFHQ_512 * (size / CROP)), now, size)
         self.debug.update(M=Mc * (CROP / size), kps=kps)
         # Hand this frame's face to the swap thread and use the newest face it has finished.
         # Because the 128 crop is always lined up the same way (eyes, nose, mouth at fixed
         # spots), a face swapped one frame ago still fits the head where it is NOW.
-        self._net.submit(cv2.warpAffine(frame, M128, (128, 128), borderValue=0.0))
+        now_pts = (cv2.transform(mp_pts[WARP_POINTS][None].astype(np.float32), M128)[0]
+                   if mp_pts is not None else None)
+        self._net.submit((cv2.warpAffine(frame, M128, (128, 128), borderValue=0.0), now_pts))
         result = self._net.latest(wait=FIRST_RESULT_WAIT)
         if result is None:                    # model still busy with its very first face
             return frame, False
-        fake = result[1]
+        out = result[1]
+        fake, then_pts = out if isinstance(out, tuple) else (out, None)
+        fake = self._catch_up(fake, then_pts, now_pts)
         face, live, mask = self._lift(frame, fake, M128, Mc, mp_pts, size)
         face = self._temporal_smooth(face)
         if use_enh:
