@@ -127,5 +127,198 @@ async function loop(){
   }
 }
 
-window.addEventListener("beforeunload", () => { running = false; });
+// ======================================================================================
+// Safeguards area (below the two panels). Every number shown here is DEMO-MEASURED on this
+// laptop and labelled so; the grey "published" lines are quoted from the literature, with
+// their source, and appear as tooltips on every measured cell. Nothing is stored.
+// ======================================================================================
+const NAMES = {detection: "Detection", watermark: "Watermark", hash: "Perceptual hash", literacy: "Human literacy"};
+let PUB = {};                     // published figures, sent by the server (safeguards.PUBLISHED)
+let labTimer = 0;
+
+// Build an element safely (text only, never HTML from the server).
+function el(tag, cls, text, title){
+  const e = document.createElement(tag);
+  if(cls) e.className = cls;
+  if(text !== undefined) e.textContent = text;
+  if(title) e.title = title;
+  return e;
+}
+const demoTag = () => el("span", "tag demo", "demo-measured");
+
+function showPublished(pub){
+  PUB = pub || PUB;
+  document.querySelectorAll(".pub[data-k]").forEach(p => {
+    p.textContent = "Published: " + (PUB[p.dataset.k] || "");
+  });
+}
+
+function setCard(k, big, sub, ok){
+  $("v-" + k).textContent = big;
+  $("d-" + k).textContent = sub || "";
+  $("c-" + k).className = "card " + (ok === undefined ? "" : ok ? "ok" : "bad");
+}
+
+function labButtons(on){
+  ["runAttack", "runGrid", "startQuiz"].forEach(id => $(id).disabled = !on);
+}
+
+// Poll the live checks about once a second while the demo runs.
+async function labTick(){
+  if(!running || !token){ labButtons(false); return; }
+  try{
+    const r = await fetch("/api/lab/live", {headers: hdr()});
+    if(!r.ok) return;
+    const s = await r.json();
+    showPublished(s.published);
+    labButtons(s.ready);
+    if(!s.ready) return;
+    const d = s.results.detection, w = s.results.watermark, h = s.results.hash;
+    setCard("detection", `${Math.round(100 * d.score)}%`, `likely synthetic (${d.works ? "flagged" : "not flagged"}); ` +
+            `calibrated on ${s.calibrated_on} real frames`, d.works);
+    setCard("watermark", `${Math.round(100 * w.score)}%`, `bits recovered (${w.works ? "mark found" : "mark lost"})`, w.works);
+    const match = h.score <= Number($("thr").value);     // the slider decides, live
+    setCard("hash", `${h.score} / 64`, `bits from the blocklist (${match ? "match" : "no match"} at ` +
+            `threshold ${$("thr").value}; the list holds this session's clean fakes)`, match);
+  }catch(e){ /* the frame loop already reports a lost connection */ }
+}
+
+$("thr").oninput = () => { $("thrV").textContent = $("thr").value; };
+
+// Attack settings from the page: only ticked attacks, with their strengths.
+function attackSettings(all){
+  const out = {};
+  document.querySelectorAll("#attacks input[data-a]").forEach(cb => {
+    const v = document.querySelector(`#attacks input[data-v="${cb.dataset.a}"]`);
+    if(all || cb.checked) out[cb.dataset.a] = v ? Number(v.value) : 1;
+  });
+  return out;
+}
+
+async function labPost(url, body){
+  const r = await fetch(url, {method: "POST", headers: {...hdr(), "Content-Type": "application/json"},
+                              body: JSON.stringify(body || {})});
+  const j = await r.json();
+  if(!r.ok) throw new Error(j.error || "server error");
+  return j;
+}
+
+// One table cell: the measured value, a "demo-measured" tag, the published figure as tooltip.
+function measuredCell(k, res){
+  const td = el("td", res.works ? "ok" : "bad", "", PUB[k] ? "Published: " + PUB[k] : "");
+  let txt;
+  if(k === "detection") txt = `${Math.round(100 * res.score)}% likely synthetic`;
+  else if(k === "watermark") txt = `${res.works ? "recovered" : "not recovered"} (${Math.round(100 * res.score)}% bits)`;
+  else txt = `distance ${res.score} vs threshold ${$("thr").value} (${res.works ? "match" : "no match"})`;
+  td.append(el("div", "", txt), demoTag());
+  return td;
+}
+
+$("runAttack").onclick = async () => {
+  const settings = attackSettings(false);
+  $("runAttack").disabled = true;
+  try{
+    const r = await labPost("/api/lab/attack", {settings, threshold: Number($("thr").value)});
+    showPublished(r.published);
+    $("attackImg").src = r.image;                      // still carries the SYNTHETIC badge
+    const t = $("attackTable"); t.replaceChildren();
+    const head = el("tr"); ["Safeguard", "Clean fake", "After: " + r.attack].forEach(x => head.append(el("th", "", x)));
+    t.append(head);
+    for(const k of ["detection", "watermark", "hash"]){
+      const tr = el("tr"); tr.append(el("th", "", NAMES[k]), measuredCell(k, r.clean[k]), measuredCell(k, r.attacked[k]));
+      t.append(tr);
+    }
+    $("attackLines").replaceChildren(...r.lines.map(x => el("li", "", x)));
+    $("attackOut").hidden = false;
+  }catch(e){ status("Attack panel: " + e.message); }
+  $("runAttack").disabled = false;
+};
+
+$("runGrid").onclick = async () => {
+  $("runGrid").disabled = true;
+  try{
+    const g = await labPost("/api/lab/grid", {settings: attackSettings(true), threshold: Number($("thr").value)});
+    showPublished(g.published);
+    const t = $("grid"); t.replaceChildren();
+    const head = el("tr"); head.append(el("th", "", "Safeguard ↓ / edit →"));
+    g.columns.forEach(c => head.append(el("th", "", g.labels[c])));
+    t.append(head);
+    for(const k of ["detection", "watermark", "hash"]){
+      const tr = el("tr"); tr.append(el("th", "", NAMES[k]));
+      g.rows[k].forEach(c => tr.append(el("td", c.works ? "ok" : "bad", c.works ? "✓" : "✗",
+        `demo-measured: ${c.detail}` + (PUB[k] ? `\nPublished: ${PUB[k]}` : ""))));
+      t.append(tr);
+    }
+    // Human literacy does not depend on the edit: one cell across, from this visitor's quiz.
+    const tr = el("tr"); tr.append(el("th", "", NAMES.literacy));
+    const q = g.quiz;
+    const td = el("td", q ? (q.gap > 0 ? "bad" : "ok") : "", q ? `quiz: ${q.accuracy}% correct, ${q.confidence}% ` +
+      `confident (gap ${q.gap > 0 ? "+" : ""}${q.gap})` : "take the quiz below", PUB.literacy ? "Published: " + PUB.literacy : "");
+    td.colSpan = g.columns.length; tr.append(td); t.append(tr);
+    $("takeaway").textContent = g.takeaway;
+    $("gridOut").hidden = false;
+  }catch(e){ status("Summary grid: " + e.message); }
+  $("runGrid").disabled = false;
+};
+
+$("startQuiz").onclick = async () => {
+  try{
+    const r = await fetch("/api/lab/quiz", {headers: hdr()});
+    const q = await r.json();
+    if(!r.ok) throw new Error(q.error);
+    const box = $("quiz"); box.replaceChildren();
+    q.items.forEach((it, i) => {
+      const card = el("div", "qitem"); card.dataset.id = it.id;
+      const img = el("img"); img.src = it.image; img.alt = `quiz face ${i + 1}`;
+      const pick = el("div", "pick");
+      for(const v of ["real", "synthetic"]){
+        const l = el("label"); const rb = el("input"); rb.type = "radio"; rb.name = it.id; rb.value = v;
+        l.append(rb, " " + v); pick.append(l);
+      }
+      const conf = el("label", "conf", "How sure? ");
+      const rng = el("input"); rng.type = "range"; rng.min = 50; rng.max = 100; rng.step = 5; rng.value = 75;
+      const out = el("span", "", "75%"); rng.oninput = () => { out.textContent = rng.value + "%"; };
+      conf.append(rng, out);
+      card.append(img, pick, conf); box.append(card);
+    });
+    box.hidden = false; $("submitQuiz").hidden = false; $("quizOut").textContent = "";
+  }catch(e){ $("quizOut").textContent = e.message; }
+};
+
+$("submitQuiz").onclick = async () => {
+  const answers = {};
+  document.querySelectorAll("#quiz .qitem").forEach(c => {
+    const g = c.querySelector("input[type=radio]:checked");
+    answers[c.dataset.id] = {guess: g ? g.value : null, confidence: Number(c.querySelector("input[type=range]").value)};
+  });
+  try{
+    const s = await labPost("/api/lab/quiz", {answers});
+    document.querySelectorAll("#quiz .qitem").forEach(c => {
+      const row = s.rows.find(x => x.id === c.dataset.id);
+      if(row){ c.classList.add(row.correct ? "ok" : "bad"); c.append(el("div", "truth", "It was " + row.truth)); }
+    });
+    $("submitQuiz").hidden = true;
+    const msg = `Demo-measured: ${s.accuracy}% correct, ${s.confidence}% confident on average` +
+      (s.gap > 0 ? ` (overconfident by ${s.gap} points).` : ".");
+    $("quizOut").textContent = msg;
+    setCard("literacy", `${s.accuracy}%`, `correct; you were ${s.confidence}% sure (gap ${s.gap > 0 ? "+" : ""}${s.gap})`, s.gap <= 0);
+  }catch(e){ $("quizOut").textContent = e.message; }
+};
+
+// Clear every safeguard result (on Stop: the server has forgotten them too).
+function labClear(){
+  ["detection", "watermark", "hash", "literacy"].forEach(k => setCard(k, "–", ""));
+  $("d-literacy").textContent = "Take the quiz below.";
+  $("attackOut").hidden = true; $("gridOut").hidden = true; $("quiz").hidden = true;
+  $("quiz").replaceChildren(); $("submitQuiz").hidden = true; $("quizOut").textContent = "";
+  labButtons(false);
+}
+const _stop = stop;
+stop = async function(){ await _stop(); labClear(); };
+
+showPublished();
+labTimer = setInterval(labTick, 1000);
+window.addEventListener("beforeunload", () => { running = false; clearInterval(labTimer); });
 checkStatus();
+// Published figures are known before any session starts (shown in the grey boxes).
+fetch("/api/lab/published").then(r => r.json()).then(showPublished).catch(() => {});

@@ -25,7 +25,7 @@ DEFAULTS = {
     "noise": 4.0,        # Gaussian noise std (brightness levels)
     "gamma": 1.15,       # brightness curve
     "colour": 6.0,       # shift of the blue/red balance (levels)
-    "crop": 0.06,        # cut this share off each edge (6 %: enough to break the hash here)
+    "crop": 0.08,        # cut this share off each edge (8 %: measured to break a 10-bit hash match)
     "reencode": 3,       # JPEG re-save this many times (quality 85), like re-posting
     "lsb": 1,            # lowest-bit edit (Carlini & Farid style)
 }

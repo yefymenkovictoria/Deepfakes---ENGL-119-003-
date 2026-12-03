@@ -25,7 +25,7 @@ from .engine import DeepfakeEngine, Params, Reference, edit_landmarks
 from .hq_swap import HQManager
 from .debug_view import draw_debug
 from .lab import Lab
-from .safeguards import PerceptualHash
+from .safeguards import PUBLISHED, PerceptualHash
 from .headpose import estimate_pose
 from .landmarks import FaceTracker, ModelMissing, MODEL_PATH, ensure_model
 
@@ -282,6 +282,12 @@ def _threshold(body) -> int:
         return int(min(max(float((body or {}).get("threshold", PerceptualHash.DEFAULT_THRESHOLD)), 0), 32))
     except (TypeError, ValueError):
         return PerceptualHash.DEFAULT_THRESHOLD
+
+
+@app.get("/api/lab/published")
+def lab_published():
+    """The cited published figures (no consent needed: they contain no visitor data)."""
+    return jsonify(PUBLISHED)
 
 
 @app.get("/api/lab/live")
