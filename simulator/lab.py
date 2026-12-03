@@ -41,13 +41,15 @@ def _jpeg_b64(img, q=85) -> str:
 class Lab:
     def __init__(self, badge=None):
         self._badge = badge or (lambda img: img)
-        self._lock = threading.Lock()
+        # RLock: grid() holds it around several attack() calls, so every column of the
+        # grid uses the SAME frame (attack() takes it again inside; an RLock allows that).
+        self._lock = threading.RLock()
         self.reset()
 
     # ------------------------------------------------------------ session
     def reset(self):
         """Forget everything from this visitor (frames, hashes, calibration, quiz)."""
-        with getattr(self, "_lock", threading.Lock()):
+        with getattr(self, "_lock", threading.RLock()):
             self.detector = DemoDetector()
             self.watermark = Watermark()
             self.hash = PerceptualHash()
@@ -72,18 +74,27 @@ class Lab:
         n = self.frame_no
         if n % LIVE_EVERY and n % QUIZ_EVERY:
             return
+        # If the attack panel or the grid is busy (it holds the lock for ~0.1 s), skip this
+        # check instead of waiting: the live video must never stall for the safeguards.
+        if not self._lock.acquire(blocking=False):
+            return
+        try:
+            self._on_frame_locked(original, sent_jpeg, pts, n)
+        finally:
+            self._lock.release()
+
+    def _on_frame_locked(self, original, sent_jpeg, pts, n):
         fake = cv2.imdecode(np.frombuffer(sent_jpeg, np.uint8), cv2.IMREAD_COLOR)
         box = face_box(pts, original.shape)
-        with self._lock:
-            self.last = {"original": original.copy(), "fake": fake, "box": box}
-            if n % QUIZ_EVERY == 0:
-                self._keep_for_quiz(original, fake, box)
-            if n % LIVE_EVERY == 0:
-                self.detector.calibrate(original, box, self._prev_real)
-                self.live = self._check(original, fake, box, prev=self._prev_fake,
-                                        threshold=PerceptualHash.DEFAULT_THRESHOLD)
-                self.hash.add(fake)            # the clean fake goes on the blocklist
-                self._prev_real, self._prev_fake = original.copy(), fake
+        self.last = {"original": original.copy(), "fake": fake, "box": box}
+        if n % QUIZ_EVERY == 0:
+            self._keep_for_quiz(original, fake, box)
+        if n % LIVE_EVERY == 0:
+            self.detector.calibrate(original, box, self._prev_real)
+            self.live = self._check(original, fake, box, prev=self._prev_fake,
+                                    threshold=PerceptualHash.DEFAULT_THRESHOLD)
+            self.hash.add(fake)                # the clean fake goes on the blocklist
+            self._prev_real, self._prev_fake = original.copy(), fake
 
     def _check(self, original, fake, box, prev=None, threshold=PerceptualHash.DEFAULT_THRESHOLD,
                expected_shape=None):
@@ -135,14 +146,15 @@ class Lab:
         strengths = strengths or {}
         cols = [("none", {})] + [(n, {n: strengths.get(n, attacks.DEFAULTS[n])}) for n in attacks.ORDER]
         rows = {k: [] for k in ("detection", "watermark", "hash")}
-        for name, settings in cols:
-            r = self.attack(settings, threshold)
-            if "error" in r:
-                return r
-            for k in rows:
-                rows[k].append({"attack": name, "works": bool(r["attacked"][k]["works"]),
-                                "detail": r["attacked"][k]["detail"]})
-        quiz = self.quiz_results
+        with self._lock:
+            for name, settings in cols:
+                r = self.attack(settings, threshold)
+                if "error" in r:
+                    return r
+                for k in rows:
+                    rows[k].append({"attack": name, "works": bool(r["attacked"][k]["works"]),
+                                    "detail": r["attacked"][k]["detail"]})
+            quiz = self.quiz_results
         survivors = [SAFEGUARD_NAMES[k].split(" (")[0] for k, v in rows.items() if all(c["works"] for c in v)]
         broken = {k: [c["attack"] for c in v if not c["works"]] for k, v in rows.items()}
         if survivors:

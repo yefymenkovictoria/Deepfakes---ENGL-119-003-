@@ -156,6 +156,25 @@ def test_quiz_scores_accuracy_confidence_and_gap():
     assert "error" in lab.score_quiz(answers)                    # a quiz can be scored only once
 
 
+def test_live_check_skips_instead_of_waiting_when_the_lab_is_busy():
+    import threading, time
+    lab = Lab()
+    _fill(lab, 10)
+    before = dict(lab.live)
+    got = threading.Event()
+
+    def busy():                                                  # another thread holds the lock
+        with lab._lock:
+            got.set()
+            time.sleep(0.3)
+    t = threading.Thread(target=busy); t.start(); got.wait()
+    start = time.perf_counter()
+    _fill(lab, 5)                                                # includes a check frame
+    assert time.perf_counter() - start < 0.2                     # did not wait for the lock
+    t.join()
+    assert lab.live.keys() == before.keys()
+
+
 # ------------------------------------------------------------------ server endpoints
 def test_lab_endpoints_need_consent_and_session_end_resets():
     A._tracker = Stub()
