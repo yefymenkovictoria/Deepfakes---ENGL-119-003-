@@ -73,6 +73,12 @@ $("refFile").onchange = async (e) => {
 
 $("toggle").onclick = () => Demo.running ? stop() : start();
 
+// Fake quality (crude / standard / high): the Lab tests its safeguards against each one.
+document.querySelectorAll('input[name="quality"]').forEach(r => r.onchange = () => {
+  Demo.quality = r.value;
+  if(Demo.onQuality) Demo.onQuality();
+});
+
 // Booth Mode: bigger type, technical settings hidden. Remembered only for this tab.
 $("boothMode").onchange = () => document.body.classList.toggle("booth", $("boothMode").checked);
 

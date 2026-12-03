@@ -102,6 +102,12 @@ HOLD_FRAMES = 3           # keep the last alignment this many frames when tracki
 # default) or "hist" (LAB histogram matching, from DeepFaceLab). Compare both on a recorded
 # clip with tools/headturn_report.py --colour reinhard / --colour hist.
 COLOUR_MODE = "reinhard"
+# Swap quality, so the Safeguard Lab can test crude AND convincing fakes:
+#   crude     the raw network output pasted through a hard-edged mask: no colour or light
+#             match, no temporal smoothing, no live mouth, no grain, no multi-band blend
+#   standard  the full pipeline below, without the face enhancer
+#   high      the full pipeline with the GFPGAN enhancer (the app turns it on for "high")
+QUALITIES = ("crude", "standard", "high")
 
 MASK_TRIM_FROM = 5.0      # yaw (deg) where the far-side trim starts ...
 MASK_TRIM_FULL = 60.0     # ... and where it reaches its full size
@@ -599,12 +605,14 @@ class HQSwapper:
         return (float(np.linalg.norm(centre - prev[0])) > MAX_TARGET_JUMP * prev[1]
                 or not 1 / MAX_TARGET_SCALE <= scale <= MAX_TARGET_SCALE)
 
-    def render(self, frame, mp_pts=None, strength=1.0, enhancer=None, enh_blend=0.8):
+    def render(self, frame, mp_pts=None, strength=1.0, enhancer=None, enh_blend=0.8, quality=None):
         """Swap the face in `frame`. Returns (output, swapped_this_frame: bool).
 
         enhancer: an AsyncEnhancer (or None for no enhancement); enh_blend 0..1 = how much
         of its detail to add (the UI's 0-100 slider).
         """
+        if quality in QUALITIES:
+            self.quality = quality
         if self._latent is None:
             return frame, False
         t_start = time.perf_counter()
@@ -666,7 +674,10 @@ class HQSwapper:
         fake, then_pts = out if isinstance(out, tuple) else (out, None)
         fake = self._catch_up(fake, then_pts, now_pts)
         face, live, mask = self._lift(frame, fake, M128, Mc, mp_pts, size)
-        face = self._temporal_smooth(face)
+        if self.crude:
+            use_enh = False                   # crude: no enhancer, no smoothing over time
+        else:
+            face = self._temporal_smooth(face)
         # Below ~10 fps, add the enhancer's detail only on every 2nd frame (the frames in
         # between still get the swap, colour match and blend; the detail is ~ unchanged).
         self._frame_no = getattr(self, "_frame_no", 0) + 1
@@ -678,6 +689,10 @@ class HQSwapper:
         self.frame_ms = ms if getattr(self, "frame_ms", 0.0) == 0 else 0.9 * self.frame_ms + 0.1 * ms
         self.debug["slow"] = slow
         return out, True
+
+    @property
+    def crude(self) -> bool:
+        return getattr(self, "quality", "high") == "crude"
 
     def _pose_ok(self, pose) -> bool:
         """Is the head turned little enough (and the detector sure enough) for a good swap?
@@ -708,6 +723,10 @@ class HQSwapper:
         c = (cover.astype(np.float32) / 255.0)[..., None]
         face = (up * c + live * (1 - c)).astype(np.uint8)
         mask = face_mask(mp_pts, M512, cover, size, (getattr(self, "debug", None) or {}).get("pose"))
+        if self.crude:
+            # crude fake: a hard cut-out edge and the network's own colours, nothing else
+            mask = cv2.GaussianBlur(np.where(mask > 128, 255, 0).astype(np.uint8), (0, 0), 1.0)
+            return face, live, mask
         face = self._match_colour(face, live, mask)
         if mp_pts is not None:
             mm = mouth_mask_512(mp_pts, M512, size)[..., None]
@@ -819,8 +838,11 @@ class HQSwapper:
         m = cv2.warpAffine(mask, IM, (w, h), flags=cv2.INTER_LINEAR, borderValue=0)
         if hasattr(self, "debug"):
             self.debug["mask_frame"] = m             # for the debug overlay and the diagnosis tool
-        back = match_grain(back, frame, m)            # upscaled faces are too clean
         a = m.astype(np.float32) / 255.0 * float(np.clip(strength, 0, 1))
+        if self.crude:                                # plain alpha paste, no grain, no multi-band seam
+            out = (frame * (1 - a[..., None]) + back * a[..., None]).astype(np.uint8)
+            return out if np.count_nonzero(m) >= 50 else frame
+        back = match_grain(back, frame, m)            # upscaled faces are too clean
         ys, xs = np.nonzero(m)
         if len(xs) < 50:
             return frame

@@ -47,7 +47,7 @@ class FakeSwapper:
         self.has_source = False
         self.cleared = True
 
-    def render(self, frame, pts, strength, enhancer=None, enh_blend=0.8):
+    def render(self, frame, pts, strength, enhancer=None, enh_blend=0.8, quality=None):
         self.renders += 1
         self.last_enhancer = enhancer
         return 255 - frame, True
@@ -201,6 +201,28 @@ def test_real_hq_model_loads_and_is_safe_without_source():
     f = sample_frame()
     out, swapped = sw.render(f, None, 1.0)
     assert out is f and not swapped                  # no reference identity -> nothing changes
+
+
+@pytest.mark.skipif(not os.environ.get("HQ_TESTS"), reason="set HQ_TESTS=1 to load the real 550 MB model")
+def test_real_hq_model_renders_every_quality():
+    """crude / standard / high all swap the face; crude is the plainest (hard edge, no
+    colour match), so it differs most from the live frame around the face edge."""
+    if H.missing_files():
+        pytest.skip("HQ model files not present")
+    from simulator.landmarks import FaceTracker
+    sw = H.HQSwapper()
+    rng = np.random.default_rng(0)
+    lat = rng.normal(size=(1, 512)).astype(np.float32)
+    sw._latent = lat / np.linalg.norm(lat)
+    tr = FaceTracker()
+    f = cv2.resize(sample_frame(), (480, 360))
+    outs = {}
+    for q in H.QUALITIES:
+        for _ in range(12):
+            out, swapped = sw.render(f, tr.track(f, time.monotonic()), 1.0, quality=q)
+        assert swapped and out.shape == f.shape and sw.quality == q
+        outs[q] = out
+    assert not np.array_equal(outs["crude"], outs["standard"])
 
 
 # ------------------------------------------------------------------ face enhancer (step 1)

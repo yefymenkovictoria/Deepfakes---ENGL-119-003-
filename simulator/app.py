@@ -210,7 +210,8 @@ def _render_hq(img, pts, prm, enhance=False, enh_blend=0.8):
             notes.append("enhancer loading (first time ~20 s, then ~3 s)...")
         else:
             notes.append(_hq.enh_reason or "enhancer unavailable")
-    out, _ = _hq.swapper.render(base, pts, prm.swap_strength, enhancer=enhancer, enh_blend=enh_blend)
+    out, _ = _hq.swapper.render(base, pts, prm.swap_strength, enhancer=enhancer, enh_blend=enh_blend,
+                                quality=_quality(request.args))
     return out, "; ".join(notes)
 
 
@@ -232,7 +233,8 @@ def frame():
     with _lock:
         t0 = time.perf_counter()
         pts = t.track(img, time.monotonic() - _t0)
-        enhance = request.args.get("enh") == "1"
+        # the enhancer runs only for the "high" quality fake
+        enhance = request.args.get("enh") == "1" and _quality(request.args) == "high"
         enh_blend = _num(request.args, "enh_blend", 80, 0, 100) / 100.0
         out, note = (_render_hq(img, pts, prm, enhance, enh_blend) if want_hq else (None, ""))
         used = "hq" if out is not None else "fast"
