@@ -665,3 +665,62 @@ def test_hidden_triangles_are_left_out_of_the_mask():
     m = H.face_mask(pts, Mc, np.full((256, 256), 255, np.uint8), 256, estimate_pose(pts, (480, 640)))
     vis = cv2.warpAffine(visible_face_mask(yaw=75), Mc, (256, 256))
     assert (m > 200).sum() < 1.05 * (vis > 0).sum()               # no bigger than the visible face
+
+
+# ------------------------------------------------------------------ head turns (step 4: fallback)
+def _stubbed_swapper():
+    """HQSwapper with the networks and image work stubbed out: tests the per-frame decisions."""
+    sw = _bare_swapper()
+    sw._M128_filter, sw._Mc_filter = H.TransformFilter(), H.TransformFilter()
+    sw._warp = None
+    sw.submitted = 0
+    real_submit = sw._net.submit
+    def submit(job):
+        sw.submitted += 1
+        real_submit(job)
+    sw._net.submit = submit
+    sw._net = type("N", (), {"submit": staticmethod(submit), "latest": sw._net.latest,
+                             "reset": sw._net.reset, "ms": 0.0})()
+    sw._run_net = lambda job: (np.zeros((128, 128, 3), np.uint8), job[1])
+    sw._lift = lambda frame, fake, M128, Mc, pts, size: (np.zeros((size, size, 3), np.uint8),) * 2 + (np.zeros((size, size), np.uint8),)
+    sw._temporal_smooth = lambda face: face
+    sw.opacity = []
+    def paste(frame, face, mask, Mc, strength):
+        sw.opacity.append(round(strength, 2))
+        return frame
+    sw._paste = paste
+    sw._keypoints = lambda frame, pts=None: None if pts is None else H.mediapipe_keypoints(pts)
+    return sw
+
+
+def test_swap_fades_in_out_at_extreme_yaw_and_back():
+    sw = _stubbed_swapper()
+    f = cv2.resize(sample_frame(), (640, 480))          # same size the test faces are drawn for
+    for _ in range(6):
+        sw.render(f, project_face(0))
+    assert sw.opacity[:5] == [0.2, 0.4, 0.6, 0.8, 1.0]          # fades in, no pop
+    for yaw in (10, 20, 30, 40, 50):                               # a real head turns gradually
+        sw.render(f, project_face(yaw))
+    n_before = sw.submitted
+    sw.opacity.clear()
+    for _ in range(6):
+        sw.render(f, project_face(60))                             # turned too far
+    assert sw.opacity == [0.8, 0.6, 0.4, 0.2]                      # fades out over frames
+    assert sw.submitted == n_before                                # no broken faces made meanwhile
+    sw.opacity.clear()
+    sw.render(f, project_face(52))                                 # inside the limit, but not by 5 deg
+    assert sw.opacity == []
+    for _ in range(3):
+        sw.render(f, project_face(30))
+    assert sw.opacity == [0.2, 0.4, 0.6]                           # back: fades in again
+
+
+def test_short_tracking_drop_holds_last_position_then_lets_go():
+    sw = _stubbed_swapper()
+    f = cv2.resize(sample_frame(), (640, 480))          # same size the test faces are drawn for
+    for _ in range(6):
+        sw.render(f, project_face(10))
+    sw.opacity.clear()
+    outs = [sw.render(f, None) for _ in range(5)]                  # tracking lost
+    assert sw.opacity == [0.8, 0.6, 0.4]                           # 3 held frames, fading
+    assert outs[-1][0] is f and not outs[-1][1]                    # then: the real frame

@@ -88,6 +88,15 @@ DETECT_EVERY = 5          # with MediaPipe tracking, InsightFace's detector only
                           # alignment slowly (see _fuse_keypoints), so every 5th frame is enough
 # Face mask settings (px at 512; tuned with tools/headturn_report.py --synthetic, against
 # exact landmarks AND far-side landmarks placed 4 % of the face width too far out):
+# Graceful fallback (head-turn step 4): past these limits inswapper's output breaks up, so
+# the swap fades out over FADE frames instead, and fades back in when the head returns.
+YAW_LIMIT = 55.0          # degrees
+PITCH_LIMIT = 40.0        # degrees
+POSE_HYSTERESIS = 5.0     # come back this much further before fading back in
+MIN_DET_SCORE = 0.45      # InsightFace detector confidence below this -> fade out
+FADE_STEP = 0.2           # opacity change per frame: 5 frames from full to none (~0.2 s)
+HOLD_FRAMES = 3           # keep the last alignment this many frames when tracking drops
+
 MASK_TRIM_FROM = 5.0      # yaw (deg) where the far-side trim starts ...
 MASK_TRIM_FULL = 60.0     # ... and where it reaches its full size
 MASK_FAR_TRIM = 0.03      # far-side cut-back at full turn, as a share of the crop
@@ -443,6 +452,7 @@ class HQSwapper:
         self._latent = (latent / np.linalg.norm(latent)).astype(np.float32)
         self._net.reset()                    # faces made with the previous identity: drop them
         self._prev_face = None
+        self._held, self._alpha = None, 0.0  # fade the new identity in
         return True
 
     def clear_source(self):
@@ -450,6 +460,7 @@ class HQSwapper:
         self._latent = None
         self._net.reset()                    # swapped faces of the old visitor: drop them
         self._prev_face = None               # last swapped face crop: belongs to the old visitor
+        self._held, self._alpha = None, 0.0  # their last face position, too
         self._colour_ema = None
         self._kps_offset = None
         self._M128_filter.reset()
@@ -472,6 +483,8 @@ class HQSwapper:
         if mp_pts is None or self._kp_calls % DETECT_EVERY == 1:
             bboxes, kpss = self.analysis.det_model.detect(frame, max_num=1)
             det = kpss[0].astype(np.float32) if bboxes.shape[0] and kpss is not None else None
+            # confidence of a face the detector FOUND; None if it found none (MediaPipe still tracks)
+            self._det_score = float(bboxes[0, 4]) if bboxes.shape[0] and bboxes.shape[1] > 4 else None
         if mp_pts is not None:
             pose = (getattr(self, "debug", None) or {}).get("pose")
             frontal = pose is None or (abs(pose.yaw) < FRONTAL_DEG and abs(pose.pitch) < FRONTAL_DEG)
@@ -561,9 +574,13 @@ class HQSwapper:
         """
         if self._latent is None:
             return frame, False
-        self.debug = {"pose": estimate_pose(mp_pts, frame.shape) if mp_pts is not None else None}
+        pose = estimate_pose(mp_pts, frame.shape) if mp_pts is not None else None
+        self.debug = {"pose": pose}
         kps = self._keypoints(frame, mp_pts)
         now = time.monotonic()
+        use_enh = enhancer is not None and enh_blend > 0
+        size = CROP if use_enh else FAST_CROP
+
         if kps is None:
             # Face lost. Keep the last swapped face for a moment, so a face that is only
             # missed for a frame or two comes back already swapped; after that, drop it.
@@ -572,24 +589,43 @@ class HQSwapper:
                 self._lost_at = now
             elif now - self._lost_at > FACE_LOSS_GRACE:
                 self._net.reset()
+            # Tracking dropped for 1-3 frames: hold the last good alignment while fading out,
+            # instead of the face vanishing in one frame.
+            held = getattr(self, "_held", None)
+            self._held_frames = getattr(self, "_held_frames", 0) + 1
+            if held is None or self._held_frames > HOLD_FRAMES or held["size"] != size:
+                self._alpha = 0.0
+                return frame, False
+            M128, Mc, mp_pts = held["M128"], held["Mc"], held["pts"]
+            self._alpha = round(max(0.0, getattr(self, "_alpha", 0.0) - FADE_STEP), 4)
+            submit = False
+        else:
+            self._lost_at = None
+            self._held_frames = 0
+            if self._is_new_target(kps):
+                self._net.reset()
+                self._prev_face = None
+                self._alpha = 0.0                      # a new face fades in, it never pops in
+            # frame -> inswapper's 128 crop, and frame -> aligned face crop; each smoothed over time
+            M128 = self._M128_filter(similarity_transform(kps, _TEMPLATE_128), now, 128)
+            Mc = self._Mc_filter(similarity_transform(kps, FFHQ_512 * (size / CROP)), now, size)
+            self._held = {"M128": M128, "Mc": Mc, "pts": mp_pts, "size": size}
+            ok = self._pose_ok(pose)
+            step = FADE_STEP if ok else -FADE_STEP
+            self._alpha = round(float(np.clip(getattr(self, "_alpha", 0.0) + step, 0.0, 1.0)), 4)
+            submit = ok                                # a turned-away face makes a broken swap:
+                                                       # keep pasting the last good one while fading
+        self.debug.update(M=Mc * (CROP / size), kps=kps, alpha=self._alpha)
+        if self._alpha <= 0.0:
             return frame, False
-        self._lost_at = None
-        if self._is_new_target(kps):
-            self._net.reset()
-            self._prev_face = None
-        use_enh = enhancer is not None and enh_blend > 0
-        size = CROP if use_enh else FAST_CROP
-        # frame -> inswapper's 128 crop, and frame -> aligned face crop; each smoothed over time
-        M128 = self._M128_filter(similarity_transform(kps, _TEMPLATE_128), now, 128)
-        Mc = self._Mc_filter(similarity_transform(kps, FFHQ_512 * (size / CROP)), now, size)
-        self.debug.update(M=Mc * (CROP / size), kps=kps)
         # Hand this frame's face to the swap thread and use the newest face it has finished.
         # Because the 128 crop is always lined up the same way (eyes, nose, mouth at fixed
         # spots), a face swapped one frame ago still fits the head where it is NOW.
         now_pts = (cv2.transform(mp_pts[WARP_POINTS][None].astype(np.float32), M128)[0]
                    if mp_pts is not None else None)
-        self._net.submit((cv2.warpAffine(frame, M128, (128, 128), borderValue=0.0), now_pts))
-        result = self._net.latest(wait=FIRST_RESULT_WAIT)
+        if submit:
+            self._net.submit((cv2.warpAffine(frame, M128, (128, 128), borderValue=0.0), now_pts))
+        result = self._net.latest(wait=FIRST_RESULT_WAIT if submit else 0.0)
         if result is None:                    # model still busy with its very first face
             return frame, False
         out = result[1]
@@ -599,7 +635,17 @@ class HQSwapper:
         face = self._temporal_smooth(face)
         if use_enh:
             face = self._add_enhancer_detail(face, enhancer, enh_blend)
-        return self._paste(frame, face, mask, Mc, strength), True
+        return self._paste(frame, face, mask, Mc, strength * self._alpha), True
+
+    def _pose_ok(self, pose) -> bool:
+        """Is the head turned little enough (and the detector sure enough) for a good swap?
+        Hysteresis: once faded out, the head must come back 5 degrees further before the
+        swap fades back in, so it does not flicker on and off right at the limit."""
+        margin = 0.0 if getattr(self, "_alpha", 0.0) > 0 else POSE_HYSTERESIS
+        if pose is not None and (abs(pose.yaw) > YAW_LIMIT - margin or abs(pose.pitch) > PITCH_LIMIT - margin):
+            return False
+        score = getattr(self, "_det_score", None)
+        return score is None or score >= MIN_DET_SCORE
 
     # -- step A: everything in one aligned 512 x 512 crop ------------------------------
     def _lift(self, frame, fake128, M128, M512, mp_pts, size=CROP):
