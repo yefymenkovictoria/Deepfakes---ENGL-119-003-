@@ -181,6 +181,8 @@ def _render_hq(img, pts, prm, enhance=False, enh_blend=0.8):
     None means "fall back to the Fast swap"; the note says why (loading, missing model...).
     """
     _hq.ensure_loading()
+    if enhance:
+        _hq.ensure_enhancer()                    # start early: it takes longest to load
     st = _hq.status()
     if st["state"] != "ready":
         return None, ("HQ model loading..." if st["state"] == "loading" else st["reason"])
@@ -192,7 +194,6 @@ def _render_hq(img, pts, prm, enhance=False, enh_blend=0.8):
     notes = []
     enhancer = None
     if enhance:
-        _hq.ensure_enhancer()                    # loads in the background the first time
         if _hq.enh_state == "ready":
             enhancer = _hq.enhancer
         elif _hq.enh_state == "loading":

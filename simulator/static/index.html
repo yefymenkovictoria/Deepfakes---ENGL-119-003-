@@ -64,8 +64,20 @@
       </div>
       <p class="hint" id="fpsByBackend">Fast: &ndash; fps &middot; HQ: &ndash; fps</p>
       <p class="hint" id="hqNote"></p>
-      <p class="hint warn-text">HQ uses InsightFace's inswapper_128, a neural model released for
-        <b>non-commercial research use only</b> (licence not verified by us; see README). Off by default.</p>
+      <p class="hint warn-text">HQ uses InsightFace's inswapper_128 (and CodeFormer/GFPGAN for the enhancer),
+        models released for <b>non-commercial research use only</b> as far as we know (licences not verified
+        by us; see README). Off by default.</p>
+      <details class="checklist">
+        <summary>Realism checklist (booth)</summary>
+        <ul>
+          <li><b>Light:</b> soft, even light from the front (lamp or window behind the laptop). No strong side light, no bright window behind the person.</li>
+          <li><b>Distance:</b> face about a third of the frame height (roughly an arm's length), centred, head turns under ~30&deg;.</li>
+          <li><b>Reference photo:</b> consenting adult, front-facing, sharp, evenly lit, eyes open, mouth closed, no glasses or hair over the face, face at least ~300 px wide.</li>
+          <li><b>Best match:</b> similar face shape, hairline and skin tone to the person on camera.</li>
+          <li><b>Settings:</b> HQ + enhancer on, blend 60&ndash;80, identity strength 100.</li>
+          <li><b>Still gives it away:</b> hairline and ears, teeth edges when laughing, fast head turns, hands in front of the face. Point these out: that is the human-literacy lesson.</li>
+        </ul>
+      </details>
       <label>Identity strength <input type="range" id="strength" min="0" max="1" step="0.05" value="1"></label>
     </div>
 

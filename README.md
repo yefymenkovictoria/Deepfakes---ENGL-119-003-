@@ -59,8 +59,9 @@ Switch it on in the Face Swap panel: **Backend: Fast (classical) / HQ (InsightFa
 the measured fps for each backend. If anything is missing, the page says what and keeps using Fast.
 
 > **Licence note (unverified, please check):** as far as we know, `inswapper_128` and the `buffalo_l`
-> models are released by InsightFace for **non-commercial research use only**. We have **not verified**
-> the exact terms ourselves; check InsightFace's current licence before using them anywhere else.
+> models are released by InsightFace for **non-commercial research use only**, and CodeFormer's weights
+> are also under a non-commercial licence (GFPGAN's terms differ again). We have **not verified**
+> the exact terms ourselves; check each project's current licence before using them anywhere else.
 > This project uses them only for a non-commercial university class demo, with consenting adults.
 
 **Setup (one time, Python 3.12-3.14: onnxruntime has no 3.15 build yet):**
@@ -78,17 +79,43 @@ Model files (gitignored, never committed, never downloaded by the app):
 | `models/inswapper_128.onnx` | the face-swap network (554 MB) | downloaded separately by the team |
 | `models/buffalo_l/det_10g.onnx` | face detector | from `buffalo_l.zip`, InsightFace's official release (`github.com/deepinsight/insightface/releases/download/model-zoo/buffalo_l.zip`) |
 | `models/buffalo_l/w600k_r50.onnx` | ArcFace identity model | same zip (only these two of its five files are needed) |
+| `models/codeformer.onnx` *or* `models/gfpgan_1.3.onnx` | face enhancer (optional, 377 MB) | downloaded separately by the team; if neither is present the page says so and HQ runs without it |
 
-**How it works:** reference photo -> face detector -> ArcFace identity "fingerprint" (once, memory only)
--> each frame: find the face and 5 key points -> line up a 128x128 crop -> inswapper redraws it with the
-reference identity -> paste back through MediaPipe's face-outline mask -> camera-grain match -> SYNTHETIC badge.
+The enhancer's compiled CoreML model is cached in `models/.coreml_cache/` (network weights only, never
+images; gitignored). First enhancer load ~20 s, later loads ~3 s.
+
+**How it works:**
+
+1. Reference photo -> face detector -> ArcFace identity "fingerprint" (once per photo, memory only).
+2. Each frame: 5 key points (MediaPipe's smoothed points + a slowly averaged correction from InsightFace's
+   detector, which runs every 5th frame) -> line up a 128x128 crop -> inswapper redraws it with the reference identity.
+3. The result is lifted into an aligned face crop (512 px with the enhancer, 256 px without), then:
+   colour + lighting matched to the live face (LAB mean/std, time-smoothed), averaged with the previous frame
+   wherever nothing moved (less flicker), and the user's **real mouth interior** is put back when the mouth is
+   open (inswapper's 128 px teeth smear when talking).
+4. **Enhancer (optional):** CodeFormer/GFPGAN redraws the 512 crop with sharper skin, eyes and teeth. It takes
+   ~240 ms, so it runs on a background thread ~3 times a second; each frame adds its latest detail only where
+   the face has not changed since (no ghost teeth or eyelids). UI: on/off + blend 0-100.
+5. Paste-back: area-filtered shrink (no shimmer), inverse warp, Laplacian-pyramid blend (no hard edge at the
+   jaw), fade-out over the upper forehead (real hairline stays), camera-grain match, SYNTHETIC badge.
 It runs through onnxruntime on **CoreML** (Apple Neural Engine/GPU) with CPU fallback; the cloud "Azure"
 provider that onnxruntime also ships is never allowed.
 
-**Speed (measured on this demo, MacBook Air, Apple silicon):** one swap takes ~73 ms on CoreML
-(~290 ms on CPU). Under 12 fps the backend automatically swaps **every 2nd frame** and re-uses the last
-swapped face, re-aligned to the current head position, in between: ~18 fps server-side.
-The first switch to HQ loads the models in ~5-10 s; the video stays on Fast meanwhile.
+**Speed (measured on this demo, MacBook Air, Apple silicon, server-side, on the synthetic test face):**
+one swap ~73-80 ms on CoreML (~290 ms on CPU); CodeFormer ~240 ms per face (~1.3 s on CPU).
+The backend swaps **every 2nd frame** when needed and re-uses the last swapped face, re-aligned to the
+current head position, in between. Result: **~16-18 fps with the enhancer off, ~12.5-14 fps with it on**.
+HTTP + JPEG add ~2 ms; the browser adds a few ms more, so expect roughly 12-14 / 10-12 fps on screen.
+These are demo measurements, not benchmarks. The first switch to HQ loads the models in ~5-10 s; the video stays on Fast meanwhile.
+
+**Realism checklist for the booth** (also on screen, under the HQ controls): soft even front light; face about a
+third of the frame height; a sharp, front-facing, evenly lit reference photo of a consenting adult with mouth
+closed and nothing over the face; similar face shape/skin tone works best; enhancer blend 60-80.
+
+**What still gives it away (honest limits):** it is NOT indistinguishable from real. Hairline and ears stay the
+live person's; teeth edges can show a seam when laughing; head turns past ~30 degrees and hands in front of the face
+break it; expressions update ~9 times a second when swapping every 2nd frame; the enhanced detail lags
+~0.3 s on still areas; lighting from strong side light is only partly matched.
 
 Same rules as the rest of the demo: consent token required, SYNTHETIC badge burned in, server on
 127.0.0.1 only, reference photo and identity fingerprint kept in memory only and dropped by
@@ -113,6 +140,7 @@ simulator/
   engine.py            expression forge, face swap, blending
   app.py               Flask server (consent, frames, reference photo, next visitor)
   hq_swap.py           OPTIONAL neural "HQ Swap" backend (InsightFace inswapper_128)
+  enhancer.py          OPTIONAL face enhancer for HQ (CodeFormer/GFPGAN, background thread)
   safeguards.py        hook points for the four safeguards (Stage 1)
   static/              browser UI
 tests/                 offline tests with synthetic landmarks
@@ -127,6 +155,11 @@ tests/                 offline tests with synthetic landmarks
   back-face culling for head turns, lighting match and live mouth interior in Face Swap, crisp eyes/lips under
   smoothing, sharpness matching, identity-strength slider no longer switches blend method halfway.
 - Safety: server-side consent check, "Next visitor" reset, slider values clamped on the server.
+
+**HQ realism pass**
+- Face enhancer (CodeFormer/GFPGAN, background thread), colour/lighting match, multi-band seam blend,
+  forehead fade, live mouth interior, steadier key points, temporal smoothing, 256/512 adaptive crop,
+  sparse detection, throttled enhancer, booth realism checklist. 46 tests.
 
 **HQ Swap (optional backend)**
 - InsightFace `inswapper_128` behind a Fast/HQ switch, CoreML acceleration, adaptive every-2nd-frame swapping,
