@@ -21,10 +21,11 @@ import cv2
 import numpy as np
 from flask import Flask, jsonify, request, send_from_directory, Response
 
-from . import safeguards
 from .engine import DeepfakeEngine, Params, Reference, edit_landmarks
 from .hq_swap import HQManager
 from .debug_view import draw_debug
+from .lab import Lab
+from .safeguards import PerceptualHash
 from .headpose import estimate_pose
 from .landmarks import FaceTracker, ModelMissing, MODEL_PATH, ensure_model
 
@@ -42,6 +43,7 @@ _tracker_error: str | None = None
 _consent_tokens: set[str] = set()
 _hq = HQManager()                # optional neural swap; loads only when someone picks "HQ"
 _t0 = time.monotonic()
+_lab = None                      # safeguards lab (memory only), created below once _badge exists
 
 
 def tracker() -> FaceTracker | None:
@@ -72,6 +74,9 @@ def _badge(img):
     # It is drawn on the pixels on the server, after all processing, so the page has
     # no setting that can turn it off, and a screenshot of the output always includes it.
     return img
+
+
+_lab = Lab(badge=lambda img: _badge(img))
 
 
 def _num(args, key, default, lo, hi):
@@ -146,6 +151,7 @@ def end_session():
     with _lock:
         _engine.set_reference(None)
         _hq.forget()                 # the HQ identity fingerprint goes too
+        _lab.reset()                 # safeguard data, quiz frames and hashes go too
     return jsonify(ok=True)
 
 
@@ -238,18 +244,85 @@ def frame():
                 info = {"pose": estimate_pose(pts, img.shape) if pts is not None else None,
                         "note": "Fast (classical) swap: no HQ mask to show"}
             out = draw_debug(out, pts, info)
-        verdicts = safeguards.run_all(img, out)
+        # Badge first, then the invisible watermark over the whole frame (safeguard b).
+        sent = _lab.mark(_badge(out))
         ms = (time.perf_counter() - t0) * 1000
-    ok, buf = cv2.imencode(".jpg", _badge(out), [cv2.IMWRITE_JPEG_QUALITY, 88])
+    ok, buf = cv2.imencode(".jpg", sent, [cv2.IMWRITE_JPEG_QUALITY, 88])
+    is_fake = prm.mode == "swap" and _engine.reference is not None and pts is not None
+    _lab.on_frame(img, buf.tobytes(), pts, is_fake)          # live safeguard checks, 1 in 5 frames
     resp = Response(buf.tobytes(), mimetype="image/jpeg")
     resp.headers["X-Face"] = "1" if pts is not None else "0"
     resp.headers["X-Process-Ms"] = f"{ms:.0f}"
-    resp.headers["X-Safeguards"] = str(len(verdicts))
+    resp.headers["X-Safeguards"] = "3"                     # detection, watermark, hash run live
     resp.headers["X-Backend"] = used                       # which swap actually ran
     resp.headers["X-HQ-State"] = _hq.state
     resp.headers["X-HQ-Note"] = _header_text(note)
     resp.headers["Cache-Control"] = "no-store"
     return resp
+
+
+# ------------------------------------------------------------------ safeguards lab
+def _json_settings(raw) -> dict:
+    """Only known attack names, only numbers: anything else from the page is ignored."""
+    from .attacks import FUNCS
+    out = {}
+    for k, v in (raw or {}).items():
+        if k in FUNCS:
+            try:
+                f = float(v)
+            except (TypeError, ValueError):
+                continue
+            if f == f:                                    # not NaN
+                out[k] = f
+    return out
+
+
+def _threshold(body) -> int:
+    try:
+        return int(min(max(float((body or {}).get("threshold", PerceptualHash.DEFAULT_THRESHOLD)), 0), 32))
+    except (TypeError, ValueError):
+        return PerceptualHash.DEFAULT_THRESHOLD
+
+
+@app.get("/api/lab/live")
+def lab_live():
+    if not _consented():
+        return jsonify(error="consent required"), 403
+    return jsonify(_lab.live_status())
+
+
+@app.post("/api/lab/attack")
+def lab_attack():
+    if not _consented():
+        return jsonify(error="consent required"), 403
+    body = request.get_json(silent=True) or {}
+    r = _lab.attack(_json_settings(body.get("settings")), _threshold(body))
+    return jsonify(r), (409 if "error" in r else 200)
+
+
+@app.post("/api/lab/grid")
+def lab_grid():
+    if not _consented():
+        return jsonify(error="consent required"), 403
+    body = request.get_json(silent=True) or {}
+    r = _lab.grid(_threshold(body), _json_settings(body.get("settings")))
+    return jsonify(r), (409 if "error" in r else 200)
+
+
+@app.get("/api/lab/quiz")
+def lab_quiz():
+    if not _consented():
+        return jsonify(error="consent required"), 403
+    r = _lab.new_quiz()
+    return jsonify(r), (409 if "error" in r else 200)
+
+
+@app.post("/api/lab/quiz")
+def lab_quiz_answer():
+    if not _consented():
+        return jsonify(error="consent required"), 403
+    r = _lab.score_quiz((request.get_json(silent=True) or {}).get("answers") or {})
+    return jsonify(r), (409 if "error" in r else 200)
 
 
 def main(host="127.0.0.1", port=5000):

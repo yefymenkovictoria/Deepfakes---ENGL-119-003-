@@ -85,4 +85,6 @@ def test_page_is_the_minimal_two_panel_layout():
     html = A.app.test_client().get("/").data.decode()
     assert 'id="agree"' in html and "consenting adults only" in html       # consent before camera
     assert 'id="live"' in html and 'id="out"' in html and "SYNTHETIC" in html
-    assert 'type="range"' not in html and 'id="mode"' not in html          # no sliders, no mode switch
+    panels = html.split('id="lab"')[0]               # the two main panels and their controls
+    assert 'type="range"' not in panels and 'id="mode"' not in html        # no sliders, no mode switch
+    assert html.index('class="panels"') < html.index('id="lab"')           # safeguards sit BELOW the panels
