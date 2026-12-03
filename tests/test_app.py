@@ -87,4 +87,4 @@ def test_page_is_the_minimal_two_panel_layout():
     assert 'id="live"' in html and 'id="out"' in html and "SYNTHETIC" in html
     panels = html.split('id="lab"')[0]               # the two main panels and their controls
     assert 'type="range"' not in panels and 'id="mode"' not in html        # no sliders, no mode switch
-    assert html.index('class="panels"') < html.index('id="lab"')           # safeguards sit BELOW the panels
+    assert html.index('class="stage"') < html.index('id="lab"')           # safeguards sit BELOW the panels

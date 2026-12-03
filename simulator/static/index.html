@@ -6,120 +6,118 @@
 <title>Who Owns Your Face? - Live Deepfake Simulator</title>
 <!-- Author: Victoria Yefymenko - ENGL 119 Section 003 -->
 <!-- Copyright (C) 2026 Victoria Yefymenko | SPDX-License-Identifier: AGPL-3.0-or-later -->
+<!-- Everything is served from this laptop (127.0.0.1): no fonts, scripts or images from outside. -->
 <link rel="stylesheet" href="/static/style.css">
 </head>
 <body>
-<header>
-  <h1>Who Owns Your Face?</h1>
-  <span class="pill" id="pill">starting&hellip;</span>
+
+<!-- ============================================================ top bar -->
+<header class="topbar">
+  <div class="brand">
+    <h1>Who Owns Your Face?</h1>
+    <span class="kicker">ENGL 119 &middot; Live deepfake &amp; safeguard lab</span>
+  </div>
+  <div class="right">
+    <span class="chip" id="serverChip" role="status">server&hellip;</span>
+    <span class="chip off" id="consentChip" role="status">no consent</span>
+    <label class="switch"><input type="checkbox" id="boothMode"> Booth Mode</label>
+  </div>
 </header>
 
 <main>
-  <div class="panels">
-    <figure>
-      <video id="live" playsinline muted></video>
-      <div class="placeholder" id="livePh">Camera off</div>
-      <figcaption>Live camera (you)</figcaption>
-    </figure>
-    <figure class="fake">
-      <canvas id="out"></canvas>
-      <div class="placeholder" id="outPh">The deepfake appears here</div>
-      <span class="badge">SYNTHETIC</span>
-      <figcaption>Deepfake <span id="stats"></span></figcaption>
-    </figure>
-  </div>
-
-  <div class="controls">
-    <label class="check"><input type="checkbox" id="agree">
-      I am 18 or older and consent to this demonstration. Nothing is saved or uploaded.</label>
-    <div class="row">
-      <label class="upload" id="uploadBtn" aria-disabled="true">
-        <input type="file" id="refFile" accept="image/*" disabled>
-        <span>Choose reference photo</span>
-      </label>
-      <button id="toggle" disabled>Start</button>
-    </div>
-    <p class="note">Reference photo: <b>consenting adults only</b> (yourself or someone who has agreed).
-      No celebrities, no minors. It stays in memory; <b>Stop</b> forgets it.</p>
-    <p class="status" id="status" role="status"></p>
-  </div>
-
-  <!-- ============================== Safeguards (below both panels) ============================== -->
-  <section class="lab" id="lab">
-    <h2>Safeguards <span class="tag demo">demo-measured on this laptop</span></h2>
-    <p class="note">Each card is computed live from this session (1 frame in 5). Grey boxes are
-      <b>published figures</b>, quoted with their source; they were not measured here.</p>
-    <div class="cards">
-      <div class="card" id="c-detection"><h3>Detection <small>demo detector</small></h3>
-        <div class="big" id="v-detection">&ndash;</div><div class="sub" id="d-detection">waiting for the deepfake&hellip;</div>
-        <p class="pub" data-k="detection"></p></div>
-      <div class="card" id="c-watermark"><h3>Watermark <small>invisible DWT-DCT, 32 bits</small></h3>
-        <div class="big" id="v-watermark">&ndash;</div><div class="sub" id="d-watermark"></div>
-        <p class="pub" data-k="watermark"></p></div>
-      <div class="card" id="c-hash"><h3>Perceptual hash <small>pHash + dHash blocklist</small></h3>
-        <div class="big" id="v-hash">&ndash;</div><div class="sub" id="d-hash"></div>
-        <label class="thr">Match threshold <input type="range" id="thr" min="0" max="32" step="1" value="10">
-          <span id="thrV">10</span> bits of 64</label>
-        <p class="pub" data-k="hash"></p></div>
-      <div class="card" id="c-literacy"><h3>Human literacy <small>quiz from this session</small></h3>
-        <div class="big" id="v-literacy">&ndash;</div><div class="sub" id="d-literacy">Take the quiz below.</div>
-        <p class="pub" data-k="literacy"></p></div>
+  <!-- ============================================================ stage: the two panels -->
+  <section aria-label="Live camera and synthetic output">
+    <div class="stage">
+      <figure class="panel" id="livePanel">
+        <video id="live" playsinline muted aria-label="your live camera, mirrored"></video>
+        <div class="placeholder" id="livePh"><b>Camera off</b><span>Tick consent, then press Start.</span></div>
+        <figcaption class="label"><span class="rec"></span>LIVE CAMERA <i>/ you</i></figcaption>
+      </figure>
+      <figure class="panel synthetic" id="outPanel">
+        <canvas id="out" aria-label="the synthetic face swap, stamped SYNTHETIC"></canvas>
+        <div class="placeholder" id="outPh"><b>No synthetic output</b><span>Choose a reference photo of a consenting adult.</span></div>
+        <figcaption class="label"><span class="rec"></span>SYNTHETIC <i>/ deepfake</i></figcaption>
+        <span class="badge">SYNTHETIC</span>
+        <span class="readout" id="stats"></span>
+      </figure>
     </div>
 
-    <h2>Attack panel <span class="tag demo">demo-measured</span></h2>
-    <p class="note">Apply simple edits anyone could make before re-posting the deepfake, then re-run every safeguard.</p>
-    <div class="attacks" id="attacks">
-      <label><input type="checkbox" data-a="jpeg"> JPEG quality <input type="number" data-v="jpeg" value="40" min="5" max="100" step="5"></label>
-      <label><input type="checkbox" data-a="resize"> Resize to <input type="number" data-v="resize" value="0.5" min="0.2" max="1" step="0.05"> &times; and back</label>
-      <label><input type="checkbox" data-a="blur"> Blur &sigma; <input type="number" data-v="blur" value="1.2" min="0" max="5" step="0.1"> px</label>
-      <label><input type="checkbox" data-a="noise"> Noise <input type="number" data-v="noise" value="4" min="0" max="30" step="1"> levels</label>
-      <label><input type="checkbox" data-a="gamma"> Gamma <input type="number" data-v="gamma" value="1.15" min="0.5" max="2" step="0.05"></label>
-      <label><input type="checkbox" data-a="colour"> Colour shift <input type="number" data-v="colour" value="6" min="0" max="40" step="1"> levels</label>
-      <label><input type="checkbox" data-a="crop"> Crop <input type="number" data-v="crop" value="0.08" min="0" max="0.3" step="0.01"> per edge</label>
-      <label><input type="checkbox" data-a="reencode"> Re-save as JPEG <input type="number" data-v="reencode" value="3" min="1" max="20" step="1"> times</label>
-      <label class="lsb"><input type="checkbox" data-a="lsb"> One-bit edit: flip the lowest bit of the face's pixels (&le; 1/255 change; mirrors Carlini &amp; Farid)</label>
-    </div>
-    <div class="row"><button id="runAttack" disabled>Run attacks</button></div>
-    <div class="attackOut" id="attackOut" hidden>
-      <img id="attackImg" alt="the attacked deepfake (still labelled SYNTHETIC)">
-      <div>
-        <table class="results" id="attackTable"></table>
-        <ul class="lines" id="attackLines"></ul>
+    <div class="controls">
+      <label class="consent"><input type="checkbox" id="agree">
+        <span>I am 18 or older and consent to this demonstration.
+          <small>Nothing is saved or uploaded. The reference photo must be of a consenting adult (yourself or someone who agreed): no celebrities, no minors.</small></span></label>
+      <div class="actions">
+        <label class="upload" id="uploadBtn" aria-disabled="true">
+          <input type="file" id="refFile" accept="image/*" disabled aria-label="Choose reference photo (consenting adults only)">
+          <span id="uploadText">Reference photo</span>
+        </label>
+        <button class="primary" id="toggle" disabled>Start</button>
+      </div>
+      <div class="statusline">
+        <span id="status" role="status" aria-live="polite">Tick the consent box to begin.</span>
       </div>
     </div>
+  </section>
 
-    <h2>Summary <span class="tag demo">demo-measured</span></h2>
-    <p class="note">Every attack on its own, at the strength above: does each safeguard still catch the fake?</p>
-    <div class="row"><button id="runGrid" disabled>Run summary grid</button></div>
-    <div id="gridOut" hidden>
-      <table class="grid" id="grid"></table>
-      <p class="takeaway" id="takeaway"></p>
-    </div>
-    <div class="layers" aria-label="layered defence diagram">
-      <div class="layer policy">Policy layer: amend Bill C-34 (Safe Social Media Act) &middot; one independent, shared hash database &middot; prohibit &ldquo;nudify&rdquo; applications</div>
-      <div class="layer">Hash blocklist: stops re-uploads of KNOWN fakes</div>
-      <div class="layer">Watermark: marks content at the source</div>
-      <div class="layer">Detector: flags NEW fakes</div>
-      <div class="layer">Human literacy: the last check, by people</div>
-      <p class="note">Layered defence: each layer fails alone under simple edits, so they are stacked, with policy on top.</p>
+  <!-- ============================================================ the safeguard lab -->
+  <section class="lab" id="lab" aria-labelledby="labTitle">
+    <div class="section-head">
+      <div><span class="kicker">Safeguard lab</span><h2 id="labTitle">Four layers, tested on your fake</h2></div>
+      <p class="caption">Each layer is checked live on this session's synthetic frames.
+        Values tagged <span class="tag demo">demo-measured</span> are measured here, on this laptop, and say nothing about
+        real-world accuracy. Lines marked <span class="tag pub">published</span> are quoted from the research, with the source.</p>
     </div>
 
-    <h2>Human literacy quiz <span class="tag demo">demo-measured</span></h2>
-    <p class="note">Face crops from <b>this session only</b> (memory only, forgotten on Stop). Some are real, some synthetic.
-      For each: your guess, and how sure you are.</p>
-    <div class="row"><button id="startQuiz" disabled>Start quiz</button></div>
-    <div class="quiz" id="quiz" hidden></div>
-    <div class="row"><button id="submitQuiz" hidden>Check my answers</button></div>
-    <p class="takeaway" id="quizOut"></p>
+    <div class="layers">
+      <article class="layer" id="L-detection">
+        <header><span class="kicker">Layer 01</span><span class="state" id="S-detection" tabindex="0">waiting</span></header>
+        <h3>Detection<small>demo detector: sharpness, noise, flicker</small></h3>
+        <div class="body">
+          <div class="readout-row"><span class="value" id="V-detection">&ndash;</span><span class="tag demo">demo-measured</span></div>
+          <div class="meter"><b id="M-detection"></b></div>
+          <p class="reason" id="R-detection">Starts when the swap runs.</p>
+        </div>
+        <p class="published" data-k="detection"></p>
+      </article>
+      <article class="layer" id="L-watermark">
+        <header><span class="kicker">Layer 02</span><span class="state" id="S-watermark" tabindex="0">waiting</span></header>
+        <h3>Watermark<small>invisible DWT-DCT mark, 32 bits</small></h3>
+        <div class="body">
+          <div class="readout-row"><span class="value" id="V-watermark">&ndash;</span><span class="tag demo">demo-measured</span></div>
+          <div class="meter"><b id="M-watermark"></b></div>
+          <p class="reason" id="R-watermark">Every output frame carries the mark.</p>
+        </div>
+        <p class="published" data-k="watermark"></p>
+      </article>
+      <article class="layer" id="L-hash">
+        <header><span class="kicker">Layer 03</span><span class="state" id="S-hash" tabindex="0">waiting</span></header>
+        <h3>Hash match<small>pHash + dHash vs. a blocklist</small></h3>
+        <div class="body">
+          <div class="readout-row"><span class="value" id="V-hash">&ndash;</span><span class="tag demo">demo-measured</span></div>
+          <div class="meter"><b id="M-hash"></b></div>
+          <p class="reason" id="R-hash">The clean fakes go on this session's blocklist.</p>
+        </div>
+        <p class="published" data-k="hash"></p>
+      </article>
+      <article class="layer" id="L-literacy">
+        <header><span class="kicker">Layer 04</span><span class="state" id="S-literacy" tabindex="0">untested</span></header>
+        <h3>Human literacy<small>you, judging frames from this session</small></h3>
+        <div class="body">
+          <div class="readout-row"><span class="value" id="V-literacy">&ndash;</span><span class="tag demo">demo-measured</span></div>
+          <div class="meter"><b id="M-literacy"></b></div>
+          <p class="reason" id="R-literacy">Take the real-or-fake test below.</p>
+        </div>
+        <p class="published" data-k="literacy"></p>
+      </article>
+    </div>
   </section>
 </main>
 
 <footer>
-  Built by Victoria Yefymenko &middot; University of Waterloo &middot; ENGL 119 &middot;
-  free software under the GNU AGPL-3.0 &middot;
-  <a href="https://github.com/yefymenkovictoria/Deepfakes---ENGL-119-003-" target="_blank" rel="noopener">Source code</a>
-  &middot; builds on Deep-Live-Cam, DeepFaceLab, InsightFace, GFPGAN, MediaPipe (see NOTICE)
+  <span>Victoria Yefymenko &middot; University of Waterloo &middot; ENGL 119-003 &middot; Dr. Jessica Van De Kemp</span>
+  <span>Free software (GNU AGPL-3.0) &middot; builds on Deep-Live-Cam, DeepFaceLab, InsightFace, GFPGAN, MediaPipe (see NOTICE) &middot; runs offline on 127.0.0.1</span>
 </footer>
 <script src="/static/app.js"></script>
+<script src="/static/lab.js"></script>
 </body>
 </html>
