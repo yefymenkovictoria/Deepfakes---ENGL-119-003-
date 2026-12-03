@@ -48,10 +48,16 @@ from .engine import (EYE_L_RING, EYE_R_RING, FACE_OVAL, MOUTH_L, MOUTH_R, NOSE_T
                      match_lighting)
 from .landmarks import OneEuro
 from .enhancer import FFHQ_512, AsyncEnhancer, EnhancerUnavailable, FaceEnhancer, find_enhancer, \
-    missing_message as enhancer_missing_message
+    missing_message as enhancer_missing_message, ENHANCERS, COREML_CACHE, DEFAULT_KIND as DEFAULT_ENHANCER
+
+ENHANCER_KINDS = tuple(ENHANCERS)
 
 MODELS = Path(__file__).resolve().parent.parent / "models"
-SWAP_MODEL = MODELS / "inswapper_128.onnx"
+# fp16 first: on this MacBook Air it runs in ~42 ms instead of ~74 ms (measured), and its
+# output differs from fp32 by ~0.5 brightness levels on average. Adapted from Deep-Live-Cam,
+# which ships both variants (they pick fp16 for NVIDIA GPUs; on Apple silicon CoreML we
+# measured fp16 to be faster too).
+SWAP_CANDIDATES = [MODELS / "inswapper_128_fp16.onnx", MODELS / "inswapper_128.onnx"]
 BUFFALO_DIR = MODELS / "buffalo_l"                       # face detector + identity model
 BUFFALO_FILES = ("det_10g.onnx", "w600k_r50.onnx")
 
@@ -71,8 +77,8 @@ FAST_CROP = 256           # without the enhancer: the face is only ~180 px on sc
                           # so a 256 crop looks the same and costs 4x fewer pixels
 DETECT_EVERY = 5          # with MediaPipe tracking, InsightFace's detector only refines the
                           # alignment slowly (see _fuse_keypoints), so every 5th frame is enough
-ENHANCE_MIN_INTERVAL = 0.33   # seconds between enhancer runs (~3 per second): leaves the GPU
-                              # free part of the time for the swap network itself
+ENHANCE_MIN_INTERVAL = 0.2    # seconds between enhancer runs at the very least: leaves the
+                              # GPU free part of the time for the swap network itself
 
 # Enhancer detail is only re-used where the face looks the same as when the enhancer saw
 # it. Brightness change (0-255) at which re-use fades to zero:
@@ -169,21 +175,46 @@ class HQUnavailable(RuntimeError):
     """HQ cannot run (missing model, missing package...). The message is shown in the UI."""
 
 
+def _short(p) -> str:
+    """"models/inswapper_128.onnx" reads better in the UI than a full path."""
+    try:
+        return str(Path(p).relative_to(MODELS.parent))
+    except ValueError:
+        return "/".join(Path(p).parts[-2:])   # outside models/: "folder/file" is clear enough
+
+
+def swap_model_path() -> Path | None:
+    """The swap model to use: the first candidate that exists (fp16 preferred)."""
+    return next((p for p in SWAP_CANDIDATES if p.is_file()), None)
+
+
 def missing_files() -> list[str]:
     """Model files the HQ backend needs that are not on this computer (relative paths)."""
-    need = [SWAP_MODEL] + [BUFFALO_DIR / f for f in BUFFALO_FILES]
-    def short(p):                       # "models/inswapper_128.onnx" reads better than a full path
-        try:
-            return str(p.relative_to(MODELS.parent))
-        except ValueError:
-            return str(p)
-    return [short(p) for p in need if not p.is_file()]
+    missing = [] if swap_model_path() else [" or ".join(_short(p) for p in SWAP_CANDIDATES)]
+    return missing + [_short(BUFFALO_DIR / f) for f in BUFFALO_FILES if not (BUFFALO_DIR / f).is_file()]
 
 
 def pick_providers(available) -> list[str]:
     """CoreML (Apple Neural Engine / GPU) first if present, then CPU. Never anything else."""
     chosen = [p for p in ALLOWED_PROVIDERS if p in available]
     return chosen or ["CPUExecutionProvider"]
+
+
+def coreml_mlprogram(providers) -> list:
+    """Same providers, but CoreML compiles to its newer "MLProgram" format with a disk cache.
+
+    Needed for the fp16 swap model: in CoreML's default format it ran in ~330 ms here, in
+    MLProgram format ~44 ms (fp32: ~72 ms either way). Measured on this MacBook Air.
+    """
+    out = []
+    for name in providers:
+        if name == "CoreMLExecutionProvider":
+            COREML_CACHE.mkdir(parents=True, exist_ok=True)
+            out.append((name, {"ModelFormat": "MLProgram", "MLComputeUnits": "ALL",
+                               "ModelCacheDirectory": str(COREML_CACHE)}))
+        else:
+            out.append(name)
+    return out
 
 
 def similarity_transform(src, dst):
@@ -237,7 +268,8 @@ class HQSwapper:
                                      providers=self.providers)
         self.analysis.prepare(ctx_id=0, det_size=(320, 320))
         # An exact .onnx path (with the default download=False) also never downloads.
-        self.swapper = get_model(str(SWAP_MODEL), providers=self.providers)
+        self.model_name = swap_model_path().name
+        self.swapper = get_model(str(swap_model_path()), providers=coreml_mlprogram(self.providers))
         self._latent = None                  # reference identity, in the swap model's format
         self._kps_filter = OneEuro(min_cutoff=1.0, beta=0.05)   # steadier crop = less flicker
         self._last_fake = None               # last 128x128 swapped crop (for skip frames)
@@ -447,7 +479,10 @@ class HQSwapper:
         moved, blink), the old detail would draw ghost teeth/eyelids, so it fades out there.
         """
         now = time.monotonic()
-        if now - getattr(self, "_last_submit", 0.0) >= ENHANCE_MIN_INTERVAL:
+        # Wait ~1.5x the enhancer's own run time between jobs (at least ENHANCE_MIN_INTERVAL):
+        # GFPGAN (~130 ms) refreshes ~5x a second, CodeFormer (~240 ms) ~3x.
+        interval = max(ENHANCE_MIN_INTERVAL, 1.5 * float(getattr(enhancer, "ms", 0.0) or 0.0) / 1000)
+        if now - getattr(self, "_last_submit", 0.0) >= interval:
             enhancer.submit(face)             # worker takes the newest face when it is free
             self._last_submit = now
         res = enhancer.latest()
@@ -514,7 +549,8 @@ class HQManager:
         self._source_ref = None              # which Reference the identity was computed from
         self.source_error = None             # e.g. "no face found in the reference photo"
         self._enh_factory = enh_factory
-        self.enh_state, self.enh_reason, self.enhancer = "off", None, None
+        self.enh_kind = None                 # which enhancer the UI asked for last
+        self._enh = {}                       # kind -> {"state", "reason", "enhancer"}
 
     def ensure_loading(self):
         with self._lock:
@@ -539,33 +575,53 @@ class HQManager:
                 self.state = "unavailable"
                 self.reason = str(e) if isinstance(e, HQUnavailable) else f"HQ failed to load: {e}"
 
-    def ensure_enhancer(self):
-        """Start loading the face enhancer (once). Missing model -> clear message, no crash."""
-        with self._lock:
-            if self.enh_state != "off":
-                return
-            if self._enh_factory is None and find_enhancer() is None:
-                self.enh_state, self.enh_reason = "unavailable", enhancer_missing_message()
-                return
-            self.enh_state = "loading"
-        threading.Thread(target=self._load_enhancer, daemon=True).start()
+    # The UI picks GFPGAN or CodeFormer; each loads once, on first use, in the background.
+    @property
+    def enh_state(self):
+        return self._enh.get(self.enh_kind, {}).get("state", "off")
 
-    def _load_enhancer(self):
+    @property
+    def enh_reason(self):
+        return self._enh.get(self.enh_kind, {}).get("reason")
+
+    @property
+    def enhancer(self):
+        return self._enh.get(self.enh_kind, {}).get("enhancer")
+
+    def ensure_enhancer(self, kind=None):
+        """Start loading enhancer `kind` (once). Missing model -> clear message, no crash."""
+        kind = kind if kind in ENHANCER_KINDS else DEFAULT_ENHANCER
+        with self._lock:
+            self.enh_kind = kind
+            if kind in self._enh:
+                return
+            if self._enh_factory is None and find_enhancer(kind) is None:
+                self._enh[kind] = {"state": "unavailable", "reason": enhancer_missing_message(kind)}
+                return
+            self._enh[kind] = {"state": "loading", "reason": None}
+        threading.Thread(target=self._load_enhancer, args=(kind,), daemon=True).start()
+
+    def _load_enhancer(self, kind):
         try:
-            enh = (self._enh_factory or (lambda: AsyncEnhancer(FaceEnhancer())))()
+            make = self._enh_factory or (lambda: AsyncEnhancer(FaceEnhancer(kind=kind)))
+            enh = make()
             with self._lock:
-                self.enhancer, self.enh_state, self.enh_reason = enh, "ready", None
+                self._enh[kind] = {"state": "ready", "reason": None, "enhancer": enh}
         except Exception as e:
+            reason = str(e) if isinstance(e, EnhancerUnavailable) else f"Enhancer failed to load: {e}"
             with self._lock:
-                self.enh_state = "unavailable"
-                self.enh_reason = str(e) if isinstance(e, EnhancerUnavailable) else f"Enhancer failed to load: {e}"
+                self._enh[kind] = {"state": "unavailable", "reason": reason}
+
+    def _all_enhancers(self):
+        return [v["enhancer"] for v in self._enh.values() if v.get("enhancer") is not None]
 
     def status(self) -> dict:
         enh = self.enhancer
         return {"state": self.state, "reason": self.reason,
                 "providers": getattr(self.swapper, "providers", None),
+                "model": getattr(self.swapper, "model_name", None),
                 "every_other": bool(getattr(self.swapper, "every_other", False)),
-                "enhancer": {"state": self.enh_state, "reason": self.enh_reason,
+                "enhancer": {"kind": self.enh_kind, "state": self.enh_state, "reason": self.enh_reason,
                              "model": getattr(getattr(enh, "enhancer", None), "name", None),
                              "ms": round(getattr(enh, "ms", 0.0))}}
 
@@ -581,8 +637,8 @@ class HQManager:
             return False
         if reference is not self._source_ref:
             self._source_ref = reference
-            if self.enhancer is not None:
-                self.enhancer.reset()
+            for e in self._all_enhancers():
+                e.reset()
             ok = sw.set_source(reference.image)
             self.source_error = None if ok else "HQ could not find a face in the reference photo"
         return sw.has_source
@@ -591,7 +647,7 @@ class HQManager:
         """Drop the identity fingerprint (Remove reference / Next visitor)."""
         if self.swapper is not None:
             self.swapper.clear_source()
-        if self.enhancer is not None:
-            self.enhancer.reset()            # its last face crop belongs to the old visitor
+        for e in self._all_enhancers():
+            e.reset()                        # their last face crop belongs to the old visitor
         self._source_ref = None
         self.source_error = None

@@ -84,7 +84,8 @@ def setup_function():
 
 # ------------------------------------------------------------------ missing-model fallback
 def test_missing_model_falls_back_to_fast(monkeypatch, tmp_path):
-    monkeypatch.setattr(H, "SWAP_MODEL", tmp_path / "inswapper_128.onnx")      # not there
+    monkeypatch.setattr(H, "SWAP_CANDIDATES", [tmp_path / "inswapper_128_fp16.onnx",
+                                               tmp_path / "inswapper_128.onnx"])   # not there
     A._hq = H.HQManager()
     c, h = _client_with_reference()
     r = c.post("/api/frame?mode=swap&backend=hq", data=_jpg(), headers=h)
@@ -112,7 +113,7 @@ def test_hq_never_downloads(monkeypatch, tmp_path):
     def boom(*a, **k): raise AssertionError("tried to download a model")
     monkeypatch.setattr(storage, "download", boom)
     monkeypatch.setattr(storage, "download_onnx", boom)
-    monkeypatch.setattr(H, "SWAP_MODEL", tmp_path / "missing.onnx")
+    monkeypatch.setattr(H, "SWAP_CANDIDATES", [tmp_path / "missing.onnx"])
     with pytest.raises(H.HQUnavailable):
         H.HQSwapper()
 
@@ -239,7 +240,7 @@ def test_enhancer_missing_shows_message_and_hq_keeps_running(monkeypatch, tmp_pa
     c, h = _client_with_reference()
     r = c.post("/api/frame?mode=swap&backend=hq&enh=1", data=_jpg(), headers=h)
     assert r.headers["X-Backend"] == "hq"                         # swap still runs
-    assert "codeformer.onnx" in r.headers["X-HQ-Note"]
+    assert "GFPGANv1.4.onnx" in r.headers["X-HQ-Note"]          # default enhancer is GFPGAN
     assert A._hq.swapper.last_enhancer is None
     with pytest.raises(E.EnhancerUnavailable):
         E.FaceEnhancer()
@@ -419,3 +420,37 @@ def test_enhancer_is_throttled():
     for _ in range(10):
         sw._add_enhancer_detail(face, Count(), 1.0)                       # 10 quick frames
     assert Count.n == 1                                                    # only one enhancer job
+
+
+# ------------------------------------------------------------------ models (Deep-Live-Cam port, step 2)
+def test_fp16_swap_model_is_preferred(monkeypatch, tmp_path):
+    fp16, fp32 = tmp_path / "inswapper_128_fp16.onnx", tmp_path / "inswapper_128.onnx"
+    monkeypatch.setattr(H, "SWAP_CANDIDATES", [fp16, fp32])
+    fp32.write_bytes(b"x")
+    assert H.swap_model_path() == fp32                 # only fp32 present -> fp32
+    fp16.write_bytes(b"x")
+    assert H.swap_model_path() == fp16                 # both present -> fp16 (faster)
+
+
+def test_enhancer_kinds_and_messages(monkeypatch, tmp_path):
+    monkeypatch.setattr(E, "MODELS", tmp_path)
+    assert E.find_enhancer("gfpgan") is None
+    assert "GFPGANv1.4.onnx" in E.missing_message("gfpgan")
+    (tmp_path / "codeformer.onnx").write_bytes(b"x")
+    assert E.find_enhancer("codeformer").name == "codeformer.onnx"
+    assert E.find_enhancer("gfpgan") is None            # asking for GFPGAN never silently gives CodeFormer
+
+
+def test_manager_loads_the_requested_enhancer_kind(monkeypatch, tmp_path):
+    monkeypatch.setattr(E, "MODELS", tmp_path)
+    A._hq = _manager_with(None)
+    A._hq.ensure_enhancer("gfpgan")
+    assert A._hq.enh_state == "unavailable" and "GFPGAN" in A._hq.enh_reason
+    A._hq.ensure_enhancer("not-a-model")                # unknown -> default (gfpgan), no crash
+    assert A._hq.enh_kind == "gfpgan"
+
+
+def test_swap_model_uses_coreml_mlprogram_when_available():
+    assert H.coreml_mlprogram(["CPUExecutionProvider"]) == ["CPUExecutionProvider"]
+    (name, opts), cpu = H.coreml_mlprogram(["CoreMLExecutionProvider", "CPUExecutionProvider"])
+    assert name == "CoreMLExecutionProvider" and opts["ModelFormat"] == "MLProgram" and cpu == "CPUExecutionProvider"

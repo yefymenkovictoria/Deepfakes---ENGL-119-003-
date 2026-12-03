@@ -60,7 +60,13 @@
         <button data-b="hq">HQ (InsightFace)</button>
       </div>
       <div id="hqBox" hidden>
-        <label class="check"><input type="checkbox" id="enh"> Face enhancer (CodeFormer/GFPGAN): sharper skin, eyes, teeth</label>
+        <label class="check"><input type="checkbox" id="enh"> Face enhancer: sharper skin, eyes, teeth</label>
+        <label>Enhancer model
+          <select id="enh_model">
+            <option value="gfpgan" selected>GFPGAN v1.4 (faster)</option>
+            <option value="codeformer">CodeFormer (keeps identity closer, slower)</option>
+          </select>
+        </label>
         <label>Enhancer blend (0-100) <input type="range" id="enh_blend" min="0" max="100" step="5" value="80"></label>
       </div>
       <p class="hint" id="fpsByBackend">Fast: &ndash; fps &middot; HQ: &ndash; fps</p>

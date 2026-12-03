@@ -45,7 +45,7 @@ $("start").onclick = async () => {
 };
 
 function params(){
-  const q = new URLSearchParams({mode, backend, enh: $("enh").checked ? "1" : "0"});
+  const q = new URLSearchParams({mode, backend, enh: $("enh").checked ? "1" : "0", enh_model: $("enh_model").value});
   sliders.forEach(s => q.set(s, $(s).value));
   return q.toString();
 }

@@ -184,7 +184,7 @@ def _render_hq(img, pts, prm, enhance=False, enh_blend=0.8):
     """
     _hq.ensure_loading()
     if enhance:
-        _hq.ensure_enhancer()                    # start early: it takes longest to load
+        _hq.ensure_enhancer(request.args.get("enh_model"))   # start early: it takes longest to load
     st = _hq.status()
     if st["state"] != "ready":
         return None, ("HQ model loading..." if st["state"] == "loading" else st["reason"])

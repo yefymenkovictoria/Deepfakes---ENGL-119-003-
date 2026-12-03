@@ -35,7 +35,15 @@ import cv2
 import numpy as np
 
 MODELS = Path(__file__).resolve().parent.parent / "models"
-ENHANCER_FILES = ("codeformer.onnx", "gfpgan_1.3.onnx")      # first one found is used
+# Which files count as which enhancer (first file found wins). GFPGAN is the default:
+# ~128 ms per face here vs ~242 ms for CodeFormer (measured). GFPGAN-as-ONNX with the
+# FFHQ 512 alignment is the approach Deep-Live-Cam uses (adapted, re-implemented).
+ENHANCERS = {
+    "gfpgan": ("GFPGANv1.4.onnx", "gfpgan_1.3.onnx"),
+    "codeformer": ("codeformer.onnx",),
+}
+DEFAULT_KIND = "gfpgan"
+ENHANCER_FILES = tuple(f for files in ENHANCERS.values() for f in files)
 COREML_CACHE = MODELS / ".coreml_cache"                     # speeds up the 2nd load: 19 s -> 3 s
 
 # Where the 5 key points (eyes, nose tip, mouth corners) sit in a 512 x 512 face crop.
@@ -51,26 +59,29 @@ class EnhancerUnavailable(RuntimeError):
     """Shown in the UI; the swap keeps running without enhancement."""
 
 
-def find_enhancer() -> Path | None:
-    for name in ENHANCER_FILES:
+def find_enhancer(kind: str | None = None) -> Path | None:
+    """Path of the enhancer model for `kind` ("gfpgan"/"codeformer"), or any one if None."""
+    names = ENHANCERS.get(kind, ()) if kind else ENHANCER_FILES
+    for name in names:
         p = MODELS / name
         if p.is_file():
             return p
     return None
 
 
-def missing_message() -> str:
-    return ("Face enhancer model missing: put " + " or ".join(f"models/{n}" for n in ENHANCER_FILES)
+def missing_message(kind: str | None = None) -> str:
+    names = ENHANCERS.get(kind, ()) if kind else ENHANCER_FILES
+    return ("Face enhancer model missing: put " + " or ".join(f"models/{n}" for n in names)
             + " in place. HQ Swap keeps running without enhancement.")
 
 
 class FaceEnhancer:
     """Runs CodeFormer/GFPGAN on one aligned 512 x 512 face crop."""
 
-    def __init__(self, path: Path | None = None):
-        path = path or find_enhancer()
+    def __init__(self, path: Path | None = None, kind: str | None = None):
+        path = path or find_enhancer(kind)
         if path is None or not Path(path).is_file():
-            raise EnhancerUnavailable(missing_message())
+            raise EnhancerUnavailable(missing_message(kind))
         import onnxruntime as ort
         from .hq_swap import pick_providers
         ort.set_default_logger_severity(3)
