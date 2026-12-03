@@ -88,3 +88,24 @@ def test_page_is_the_minimal_two_panel_layout():
     panels = html.split('id="lab"')[0]               # the two main panels and their controls
     assert 'type="range"' not in panels and 'id="mode"' not in html        # no sliders, no mode switch
     assert html.index('class="stage"') < html.index('id="lab"')           # safeguards sit BELOW the panels
+
+
+def test_redesigned_page_has_the_lab_controls_and_no_outside_requests():
+    """Every Lab control is on the page, and no page file loads anything from outside."""
+    import re
+    from pathlib import Path
+    c = A.app.test_client()
+    html = c.get("/").data.decode()
+    for i in ("boothMode", "storyBtn", "detThr", "hashThr", "wmStep", "budget", "stack", "startQuiz",
+              "C-det", "C-wm", "C-hash", "C-all", "policy", "consentChip"):
+        assert f'id="{i}"' in html, i
+    for q in ("crude", "standard", "high"):
+        assert f'value="{q}"' in html
+    for a in ("jpeg", "resize", "crop", "blur", "noise", "gamma", "colour", "lsb", "reencode"):
+        assert f'data-a="{a}"' in html
+    static = Path(A.__file__).resolve().parent / "static"
+    for f in static.glob("*.*"):
+        text = f.read_text(errors="ignore")
+        urls = re.findall(r"https?://[^\s\"')]+", text)
+        assert all(u.startswith("http://www.w3.org/") for u in urls), (f.name, urls)   # SVG namespace only
+        assert c.get(f"/static/{f.name}").status_code == 200

@@ -369,6 +369,7 @@ main{max-width:1440px;margin:0 auto;padding:var(--s4) var(--s4) var(--s8)}
 .story-text p{font-size:15px;color:var(--ink-2);line-height:1.5}
 .story-nav{display:flex;gap:var(--s1)}
 body.story-on main{padding-bottom:200px}
+.layers.spot{scroll-margin-top:88px}
 .spot{box-shadow:0 0 0 1px var(--accent),0 0 40px -10px rgba(124,58,237,.7) !important;transition:box-shadow .4s var(--ease)}
 
 /* ---------------------------------------------------------------- motion */

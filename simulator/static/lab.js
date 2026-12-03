@@ -24,6 +24,7 @@ const REDUCED = matchMedia("(prefers-reduced-motion: reduce)").matches;
 const QUALITY_NAME = {high: "high-quality fake", standard: "standard fake", crude: "crude fake"};
 
 let PUB = {};
+let storyAt = 0;                          // Story Mode step (declared early: setBudget reads it)
 const S = {                               // everything the page knows (memory only)
   live: null,                             // last /api/lab/live answer
   atk: null,                              // last attack result (budget > 0)
@@ -342,6 +343,7 @@ function setBudget(v){
   $("budget").value = S.budget;
   $("O-budget").textContent = S.budget.toFixed(2);
   $("attackbar").classList.toggle("active", S.budget > 0);
+  if(storyAt === 2 && !$("story").hidden) $("storyKicker").textContent = `Step 3 of 4 \u00b7 attack budget ${S.budget.toFixed(2)}`;
   $("budgetText").textContent = S.budget > 0 ? `Attacking with: ${enabledAttacks().length ? enabledAttacks().length + " edits at once" : "nothing ticked"}. Every layer is re-checked on the latest fake frame.`
                                              : "Slide to apply the attacks below to the fake, all at once. Every layer is re-checked.";
   drawCharts(); attackSoon();
@@ -414,22 +416,23 @@ $("submitQuiz").onclick = async () => {
 // ------------------------------------------------------------------ Story Mode (4 steps)
 const STORY = [
   {title: "Make the fake", body: "Your face, swapped live with a consenting volunteer's photo, on an ordinary laptop. Every frame is stamped SYNTHETIC.",
-   go(){ setBudget(0); spot(document.querySelector(".stage")); }},
+   go(){ setBudget(0); const hq = document.querySelector('input[name="quality"][value="high"]');
+         if(hq && !hq.checked){ hq.checked = true; hq.onchange(); } spot(document.querySelector(".stage")); }},
   {title: "Catch it", body: "Four safeguards check the fake: a detector, an invisible watermark, a hash blocklist, and you. On a clean fake, they hold.",
    go(){ LAYERS.forEach(k => setLayerOn(k, true)); setBudget(0); spot($("lab").querySelector(".layers")); }},
   {title: "Break the safeguards", body: "Now the attacker crops, compresses, resizes and flips one bit per pixel: everyday edits. Watch the layers fail as the budget rises.",
    go(){ ["jpeg", "resize", "crop", "lsb"].forEach(a => { document.querySelector(`#attackbar input[data-a="${a}"]`).checked = true; });
-         spot($("attackbar")); animateBudget(0.6); }},
+         spot($("lab").querySelector(".layers"), "start"); animateBudget(0.6); }},
   {title: "What actually protects us", body: "No single layer stays reliable, and even the stack depends on people. That is why the report asks for policy on top.",
    go(){ spot(document.querySelector(".verdict")); $("policy").classList.add("glow"); }},
 ];
-let storyAt = 0;
-function spot(node){
+
+function spot(node, block){
   document.querySelectorAll(".spot").forEach(n => n.classList.remove("spot"));
   $("policy").classList.remove("glow");
   if(!node) return;
   node.classList.add("spot");
-  node.scrollIntoView({behavior: REDUCED ? "auto" : "smooth", block: "center"});
+  node.scrollIntoView({behavior: REDUCED ? "auto" : "smooth", block: block || "center"});
 }
 function animateBudget(to){
   const from = S.budget, t0 = performance.now(), dur = REDUCED ? 0 : 2400;

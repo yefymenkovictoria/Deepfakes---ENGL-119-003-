@@ -43,12 +43,19 @@ python download_models.py                 # one time, ~4 MB; do this BEFORE the 
 python app.py
 ```
 
-Open **http://127.0.0.1:5000**. The page has two panels: your **live camera** on the left, the
-**deepfake** on the right (stamped SYNTHETIC). Below them: tick the consent box, choose a reference photo
-(consenting adults only), press **Start**. **Stop** turns the camera off and makes the server forget the
-reference photo, the identity and the consent token (do this between visitors).
-There are no sliders or mode switches: the page always runs the face swap with the HQ backend and the GFPGAN
-enhancer, and falls back to the classical swap (with a note) if the HQ models are not installed.
+Open **http://127.0.0.1:5000**. The stage has two panels: your **LIVE CAMERA** on the left, the
+**SYNTHETIC** output on the right (stamped SYNTHETIC). Below them: tick the consent box, press **Start**,
+choose a reference photo (consenting adults only). **Stop** turns the camera off and makes the server forget
+the reference photo, the identity, every safeguard result and the consent token (do this between visitors).
+**Fake quality** (Crude / Standard / High) sets how convincing the swap is; High uses the GFPGAN enhancer.
+The page falls back to the classical swap (with a note) if the HQ models are not installed.
+Scroll down for the **Safeguard Lab**. The top bar has **Story Mode** (a guided 4-step tour) and
+**Booth Mode** (bigger type, fine settings hidden; readable from 2 m).
+
+**Fonts.** The page uses Space Grotesk and JetBrains Mono, self-hosted from `simulator/static/fonts/`
+(`SpaceGrotesk-Variable.woff2` or `SpaceGrotesk-VariableFont_wght.ttf`, and `JetBrainsMono-Variable.woff2`
+or `JetBrainsMono-VariableFont_wght.ttf`; both are under the SIL Open Font Licence). The files are not in the
+repo yet; until they are added, the page uses the system font stack. Nothing is ever loaded from outside.
 Developer overlay (landmarks, mask edge, head pose, swap opacity): open **http://127.0.0.1:5000/?debug=1**.
 Use the browser (Chrome/Safari) for the camera: the browser asks for camera permission, not Python.
 In VS Code: open the folder, open the terminal (Ctrl/Cmd + `), and run the commands above.
@@ -179,91 +186,139 @@ catch-up warp. Strong side light is only partly matched. Teeth can show a seam w
 numbers above come from synthetic geometry; real-footage numbers need `tools/headturn_report.py` on a recorded
 clip of a consenting adult.
 
-## The Safeguards area (below the two panels)
+## The Safeguard Lab (below the stage)
 
 Everything here is computed from the visitor's own session, in memory, and forgotten on **Stop**.
 Two kinds of number appear, and they are kept visually apart:
 
 - **demo-measured** (amber tag): measured live on this laptop by our small demo versions. They show the
   *idea* only and say nothing about real-world accuracy.
-- **Published** (grey italic boxes and table tooltips): figures quoted from the literature, with the source.
-  We never measured these.
+- **Published** (grey italic lines with a rule on the left, and in tooltips): figures quoted from the
+  research, with the source. We never measured these.
 
-| Part | What it shows |
-|---|---|
-| **Detection** card | A deliberately simple *demo detector*: sharpness, noise and flicker of the face compared with the visitor's own real frames (it calibrates itself live). Score = "likely synthetic"; fixed threshold 50%. Published: Carlini & Farid (2020). |
-| **Watermark** card | An invisible DWT-DCT watermark (the 32 bits of "ENGL") embedded in **every** output frame, then read back: bit accuracy, "recovered" at 90% or more. Published: Saberi et al. (2024). |
-| **Perceptual hash** card | pHash and dHash of the output, matched against a blocklist of this session's clean fake frames: Hamming distance out of 64 bits vs. the **threshold slider**. Also checks whether the *real* frame matches (a false positive). Published: Jain et al. (2022). |
-| **Human literacy** card + **quiz** | Six face crops from this session (half real, half synthetic, from different moments). Visitors guess and set a confidence slider (50-100%); the page shows accuracy, average confidence and the overconfidence gap. Published: Kobis et al. (2021); Huang & Hu (2025). |
-| **Attack panel** | Tick one or more edits (JPEG quality, resize, blur, noise, gamma, colour shift, crop, re-save several times, and a **one-bit edit** that changes the face's pixels by at most 1/255, mirroring Carlini & Farid), then **Run attacks**: the attacked image (still badged SYNTHETIC), a table of clean vs. attacked results for each safeguard, and plain-language lines. |
-| **Summary** | **Run summary grid**: every edit on its own, at the strengths set in the attack panel, against every safeguard (tick or cross; hover a cell for its value and the published figure), the quiz result, and a one-line takeaway. Under it, the layered-defence diagram: hash blocklist, watermark, detector, human literacy, with the policy layer on top (amend Bill C-34, the Safe Social Media Act; one independent, shared hash database; prohibit "nudify" applications). |
+### The four layer cards (defender controls)
 
-What we typically see (demo-measured on a synthetic test face; a real face will differ): the watermark
-survives JPEG, resize and blur but is lost after a small crop; the hash still matches after most edits
-but stops matching after an 8% crop at threshold 10, and raising the threshold to catch it makes the
-*real* frame match too; the demo detector can be pushed under its threshold by small edits. The quiz
-usually shows people more confident than they are accurate.
+| Card | Value | Status chip | Defender control (and what it shows) |
+|---|---|---|---|
+| **Detection** (weight 1) | "likely synthetic" score of a *demo detector* (sharpness, noise and flicker of the face vs. the visitor's own real frames; calibrated live) | holding / degraded / failed vs. the threshold | **Threshold** slider: *real frames flagged* (false positives) vs. *fakes missed*, from the last 60 checks. Published: Carlini & Farid (2020). |
+| **Watermark** (weight 2) | share of the 32 hidden bits (DWT-DCT) read back | holding at 98%+, degraded at 90%+, failed below | **Strength** slider: a stronger mark survives more edits but changes the image more; the **PSNR** readout shows that cost (above 40 dB is invisible). Published: Saberi et al. (2024). |
+| **Hash match** (weight 1) | Hamming distance (of 64 bits) from the nearest blocklisted clean fake (pHash and dHash) | holding / degraded / failed vs. the threshold | **Match within** slider: *innocent images matched* vs. *edited copies missed*. Innocent stand-ins are the visitor's real frames mirrored or upside-down (to a hash, a different picture). The visitor's own unedited frame is reported separately: it matches its own fake, so a blocklisted fake also blocks the original photo. Published: Jain et al. (2022). |
+| **Human literacy** (weight 2) | the visitor's accuracy in the real-or-fake test | holding at 80%+, degraded at 60%+, failed below | until the test is taken, people are counted at chance (50%). Published: Kobis et al. (2021); Huang & Hu (2025). |
 
-Speed: the watermark costs about 1 ms per frame; the other live checks run on 1 frame in 5 (about 8 ms).
-With HQ + GFPGAN, we measured about 27 fps with the safeguards on vs. about 31 fps off (server side,
-synthetic face, Apple-silicon MacBook Air). The live check skips a frame rather than wait while the
-attack panel or grid is busy, so the video never stalls.
+Each card has an **on/off switch**; hover or Tab to a status chip for the published finding.
+
+### Attacker: the attack budget
+
+One **attack budget** slider (0 = no edit, 1 = the strongest edit here) applies every ticked attack at once
+to the latest fake frame: JPEG quality (95 to 15), resize (100% to 30% and back), crop (0 to 15% per edge),
+blur, noise, gamma, colour shift, the **one-bit edit** (flip the lowest bit of the face's pixels, at most
+1/255; mirrors Carlini & Farid) and a re-encode loop (1 to 10 re-saves). The cards, chips and verdict update
+live, and the attacked frame is shown (still stamped SYNTHETIC).
+
+### Curves, verdict and quiz
+
+- **Where each safeguard breaks** (demo-measured): detector score, watermark bits recovered and hash distance
+  against the attack budget, measured on the 4 most recent fake frames at 11 budget steps, with each
+  threshold dashed and the published finding under each chart. When the fake quality is switched, the
+  earlier quality stays on the chart as a dashed line, so crude and high-quality fakes can be compared.
+- **Combined catch rate**: the weighted stack (purple) vs. the best single layer (grey).
+- **Combined verdict**: the layer stack (click or press Space on a row to switch it). Points: detector 1,
+  watermark 2, hash 1, human 2; a frame is flagged at 3 or more. With only the human able to add the
+  missing points, the verdict says the fake is caught only if a person spots it. The policy layer sits on top.
+- **Real or fake?**: six face crops from this session, a confidence slider each, then accuracy, average
+  confidence and the overconfidence gap, with a technique-based "what to look for" list (Huang & Hu 2025).
+
+### Story Mode (for the booth)
+
+1. **Make the fake**: sets High quality and shows the stage.
+2. **Catch it**: all layers on, no attack; the cards hold.
+3. **Break the safeguards**: ticks crop, JPEG, resize and the one-bit edit, and raises the budget to 0.6
+   while the cards change.
+4. **What actually protects us**: the verdict and the policy asks (amend Bill C-34, the Safe Social Media
+   Act; one independent, shared hash database; prohibit "nudify" applications). Esc or Exit leaves it.
+
+### Speed (measured on an Apple-silicon MacBook Air, server side, synthetic test face)
+
+| Fake quality | Pipeline | Frame rate with the safeguards on |
+|---|---|---|
+| Crude | raw network output, hard mask, plain paste | about 67 fps |
+| Standard | full HQ pipeline, no enhancer | about 45 fps |
+| High | full HQ pipeline + GFPGAN | about 26 fps (p95 50 ms) |
+
+The watermark costs about 1 ms per frame; the other live checks run on 1 frame in 5 (about 8 ms) and are
+skipped, never waited for, while the Lab is busy. With the curve recomputed nonstop (the page does it every
+10 s), the classical swap went from about 30 to 26 fps and no frame took more than 42 ms.
+
+### Swap realism, and the artefacts that remain
+
+Already in the HQ pipeline (see the head-turn section): a pose-aware mask from the visible mesh triangles,
+eroded and feathered more as the head turns; One-Euro smoothing of the alignment and a catch-up warp; Reinhard
+colour and low-frequency lighting match; a multi-band (pyramid) blend at the seam; GFPGAN on the aligned crop;
+grain matching; the live mouth (real teeth and tongue); a fade at extreme angles (yaw 55°, pitch 40°); temporal
+smoothing. **Crude** switches all of that off, so the Lab can show what each safeguard does with an obvious fake.
+Remaining artefacts (from the earlier head-turn diagnosis; not re-measured on a real face in this stage): a soft seam at the far cheek in strong profile, hair crossing the forehead, hands in front
+of the face, glasses frames, and a slight lag of the swapped face on fast head movement.
 
 ### Limitations (honest list)
 
 - The **demo detector is not a real deepfake detector.** It compares a few hand-picked features with the
-  visitor's own real frames using a fixed threshold. It was not trained or evaluated on any dataset, so its
-  score means nothing outside this booth. Real detectors fail too (Carlini & Farid), but for other reasons.
-- **Demo-measured numbers come from one session, one laptop, one face.** They are not accuracy rates and
-  must not be quoted as research results. Only the grey "Published" figures are research results.
-- The watermark is a classroom version: no error correction or synchronisation, so a crop of a few pixels
-  breaks it. Production watermarks (StegaStamp, TreeRing) are much stronger, and still breakable (Saberi et al.).
-- The hash blocklist holds only this session's clean fakes (the last 50). A real one (as recommended in the
-  report) would be shared across platforms and hold millions of hashes, and so would have more false positives.
-- The quiz uses six crops from one person under booth lighting, so it is a demonstration, not a study.
-  Real and synthetic crops come from different moments, but a visitor can still learn the demo's tells.
+  visitor's own real frames using a threshold. It was not trained or evaluated on any dataset, so its score
+  means nothing outside this booth. Real detectors fail too (Carlini & Farid), but for other reasons.
+- **Demo-measured numbers come from one session, one laptop, one face, a few frames.** They are not accuracy
+  rates and must not be quoted as research results. Only the grey "Published" lines are research results.
+- The **false-positive rates use stand-ins**: real frames mirrored or flipped stand in for other people's
+  photos. A real platform's innocent images are far more varied.
+- The watermark is a classroom version: no error correction or synchronisation, so a small crop breaks it.
+  Production watermarks (StegaStamp, TreeRing) are much stronger, and still breakable (Saberi et al.).
+- The hash blocklist holds only this session's clean fakes (the last 50), and hashes the whole frame.
+- The quiz uses six crops from one person under booth lighting: a demonstration, not a study.
+- The **combined catch rate** follows the point rule above and assumes the visitor's quiz accuracy for the
+  human layer; it is an illustration of layering, not a measured system.
 - The attacks are a fixed set of simple edits; a real attacker would adapt to the specific safeguard.
-- Fake quality depends on the HQ models being installed; without them, the classical swap is easier to spot.
+- Crude vs. high-quality comparisons need a real (consenting) face: on our synthetic test face every quality
+  is obviously fake to the demo detector.
 
 ### 60-second booth script
 
-> "This is a live deepfake. Your camera is on the left; on the right, your face is swapped with a photo
-> of a consenting volunteer, in real time, on a laptop. Nothing is saved, and every frame says SYNTHETIC.
+> **(Story Mode, step 1)** "This is a live deepfake. Your camera is on the left; on the right, your face is
+> swapped with a photo of a consenting volunteer, in real time, on a laptop. Nothing is saved, and every frame
+> says SYNTHETIC.
 >
-> Our report looks at four ways to fight this. Below, all four are running on your fake right now: a
-> detector, an invisible watermark, a hash blocklist like platforms use, and you, a human.
+> **(Step 2)** Our report looks at four safeguards, and all four are checking your fake right now: a detector,
+> an invisible watermark, a hash blocklist like platforms use, and you. On a clean fake, they hold.
 >
-> Watch what happens when I crop the image a little and re-save it. [Tick *crop* and *JPEG*, press
-> **Run attacks**.] The watermark is gone, the hash no longer matches. These are edits anyone can make.
-> The grey boxes show the published research: Carlini and Farid dropped a detector's accuracy to nearly
-> zero by changing one bit per pixel.
+> **(Step 3)** Now I play the attacker: crop a little, compress, resize, flip one bit per pixel. Everyday
+> edits. Watch the cards: the watermark fails, the hash stops matching. The grey lines are the published
+> research: Carlini and Farid dropped a detector to almost zero with exactly this one-bit trick.
 >
-> Now you: try the quiz. [Six faces, guess and say how sure you are.] Most people are more confident
-> than they are right. That is the Kobis result.
+> **(Quiz)** Your turn: real or fake, and how sure are you? Most people are more confident than they are
+> right. That's the Kobis result.
 >
-> So no single safeguard is enough. That's why we propose layers, with policy on top: amend Bill C-34,
-> one independent shared hash database, and a ban on nudify apps. Press Stop, and everything about you
-> is forgotten."
+> **(Step 4)** So no single layer is reliable, and even the stack depends on people. That's why we ask for
+> policy on top: amend Bill C-34, one independent shared hash database, and a ban on nudify apps. Press Stop,
+> and everything about you is forgotten."
 
 ### Booth-day checklist
 
-- [ ] **Before the fair (with wifi):** `python download_models.py` once; start `python app.py` and confirm
-      the pill says *ready* and HQ loads (the first HQ load is the slowest).
+- [ ] **Before the fair (with wifi):** `python download_models.py` once; start `python app.py` and confirm the
+      server chip says *local server ready* and the HQ swap loads (the first load is the slowest). Copy the two
+      font files into `simulator/static/fonts/` if you want the designed fonts.
 - [ ] **Camera permission:** open http://127.0.0.1:5000 in Chrome or Safari and allow the camera once
       (System Settings > Privacy & Security > Camera must allow the browser). Close Zoom, Photo Booth and any
       other app holding the camera.
 - [ ] **Lighting:** even light from the front (a desk lamp behind the laptop); no strong window behind the
-      visitor. Test with a head turn: the swap fades out at extreme angles by design.
+      visitor. Test a head turn: the swap fades out at extreme angles by design.
+- [ ] **Screen:** turn on **Booth Mode**; browser zoom 100%; full screen (Ctrl+Cmd+F); check from 2 m.
 - [ ] **Consent sign** at the booth: "Adults (18+) only. Participation is optional. Nothing is recorded or
       saved. Use only your own photo or one from someone who agreed. No celebrities or public figures."
 - [ ] **Reference photo:** one from a teammate who has agreed in writing, on the laptop; never a celebrity.
-- [ ] **Between visitors:** press **Stop** (forgets the photo, frames, hashes and quiz) and untick consent.
-- [ ] **Run the quiz only after about 15 seconds** of swapping (it needs frames from this session).
+- [ ] **Between visitors:** press **Stop** (forgets the photo, frames, hashes, scores and quiz) and untick consent.
+- [ ] **Quiz:** start it after about 15 seconds of swapping (it needs frames from this session).
 - [ ] **Power:** laptop plugged in (fps drops on battery); turn off sleep and notifications.
-- [ ] **Fallback if the camera fails:** reload the page and allow the camera again; restart the browser;
-      quit other camera apps. If it still fails, show the poster figures and the "Published" boxes, and run
-      `python -m pytest -q tests` to show the safeguards and attacks working on synthetic frames. If HQ
-      fails, the page falls back to the classical swap automatically (the safeguards still work).
+- [ ] **Fallback if the camera fails:** reload the page and allow the camera again; restart the browser; quit
+      other camera apps. If it still fails, walk through Story Mode on the poster and the published lines, and
+      run `python -m pytest -q tests` to show the safeguards and attacks working on synthetic frames. If HQ
+      fails, the page falls back to the classical swap automatically (the Lab still works).
 - [ ] Confirm with Dr. Van De Kemp that the live booth needs no further approval.
 
 ## Ethics and privacy (built in)
@@ -297,13 +352,23 @@ simulator/
                        (+ the published figures, as cited labels)
   attacks.py           the attack panel's simple edits (JPEG, crop, one-bit edit, ...)
   lab.py               live checks, attack panel, summary grid and quiz (memory only)
-  static/              browser UI
+  static/              browser UI: index.html, style.css (design system), app.js (stage),
+                       lab.js (Safeguard Lab, curves, verdict, quiz, Story Mode), fonts/ (self-hosted)
 tools/headturn_report.py  head-turn diagnosis (synthetic sweep or a recorded consenting clip)
 docs/                  diagnosis reports
 tests/                 offline tests with synthetic landmarks
 ```
 
 ## Changelog
+
+**Redesign and interactive lab**
+- Stage 1: design system (CSS variables, 8 px grid, self-hosted fonts with system fallback), top bar,
+  stage, Booth Mode, keyboard focus and reduced-motion support.
+- Stage 2: audience-controlled Safeguard Lab (defender sliders with demo-measured trade-offs, attack budget,
+  curves, status chips, layer-stack verdict, real-or-fake test, Story Mode).
+- Stage 3: crude / standard / high swap quality, compared on the same curves.
+- Stage 4: screenshots of every state at 1440x900 and 1920x1080 with an automatic overflow check; smoothness
+  under Lab load; tests for the safeguards, attacks and controls.
 
 **Safeguards and attacks**
 - Stage 1: four safeguards behind one `inspect()` interface, run live on 1 frame in 5; watermark in every frame.
