@@ -1,28 +1,20 @@
+# Copyright (C) 2026 Victoria Yefymenko
+# SPDX-License-Identifier: AGPL-3.0-or-later
 """Download the MediaPipe face-landmark model (one time, ~4 MB).
 
-Author: Victoria Yefymenko
+Author: Victoria Yefymenko -- ENGL 119 Section 003
+
+Run this before the poster fair so the booth laptop never needs the internet:
+    python download_models.py
+(`python app.py` also calls the same function automatically on first run.)
 """
 import sys
-import urllib.request
 
-from simulator.landmarks import MODEL_PATH, MODEL_URL
-
-
-def main():
-    MODEL_PATH.parent.mkdir(parents=True, exist_ok=True)
-    if MODEL_PATH.exists() and MODEL_PATH.stat().st_size > 1_000_000:
-        print("Model already present:", MODEL_PATH)
-        return 0
-    print("Downloading", MODEL_URL)
-    try:
-        urllib.request.urlretrieve(MODEL_URL, MODEL_PATH)
-    except Exception as e:
-        print("Download failed:", e)
-        print("Open the URL above in a browser and save it as", MODEL_PATH)
-        return 1
-    print("Saved", MODEL_PATH, MODEL_PATH.stat().st_size, "bytes")
-    return 0
+from simulator.landmarks import MODEL_PATH, ensure_model
 
 
 if __name__ == "__main__":
-    sys.exit(main())
+    ok = ensure_model()
+    if ok:
+        print("Model ready:", MODEL_PATH, MODEL_PATH.stat().st_size, "bytes")
+    sys.exit(0 if ok else 1)

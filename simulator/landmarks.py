@@ -1,3 +1,5 @@
+# Copyright (C) 2026 Victoria Yefymenko
+# SPDX-License-Identifier: AGPL-3.0-or-later
 """Face landmark tracking.
 
 Author: Victoria Yefymenko
@@ -25,6 +27,41 @@ MODEL_URL = (
 
 class ModelMissing(RuntimeError):
     pass
+
+
+def ensure_model(verbose=True) -> bool:
+    """Download the ~4 MB landmark model once, if it is not already in models/.
+
+    This is the ONLY network call the project makes, and it only downloads Google's
+    public model file; no video, photo or user data is ever sent anywhere.
+    We pass certifi's certificate bundle because the python.org installer on macOS
+    ships without system certificates, which makes a plain download fail with
+    CERTIFICATE_VERIFY_FAILED.
+    """
+    import ssl
+    import urllib.request
+    if MODEL_PATH.exists() and MODEL_PATH.stat().st_size > 1_000_000:
+        return True
+    MODEL_PATH.parent.mkdir(parents=True, exist_ok=True)
+    try:
+        import certifi
+        ctx = ssl.create_default_context(cafile=certifi.where())
+    except ImportError:
+        ctx = ssl.create_default_context()
+    if verbose:
+        print("Downloading face-landmark model (one time):", MODEL_URL)
+    try:
+        with urllib.request.urlopen(MODEL_URL, context=ctx, timeout=60) as r:
+            data = r.read()
+        tmp = MODEL_PATH.with_suffix(".part")        # write-then-rename: no half-written model
+        tmp.write_bytes(data)
+        tmp.replace(MODEL_PATH)
+        return True
+    except Exception as e:
+        if verbose:
+            print("Model download failed:", e)
+            print("Open the URL above in a browser and save the file as", MODEL_PATH)
+        return False
 
 
 class OneEuro:

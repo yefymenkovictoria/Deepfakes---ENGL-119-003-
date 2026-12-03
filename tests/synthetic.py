@@ -1,3 +1,5 @@
+# Copyright (C) 2026 Victoria Yefymenko
+# SPDX-License-Identifier: AGPL-3.0-or-later
 """Synthetic face-mesh landmarks for testing without the MediaPipe model.
 
 Author: Victoria Yefymenko
@@ -6,8 +8,26 @@ A Tutte embedding of the real 468-point triangulation (boundary pinned on an ell
 gives a valid, fold-free planar mesh. Positions do not match real facial anatomy, but
 the warp/blend maths can be exercised end to end on any image.
 """
+import cv2
 import numpy as np
 from simulator.engine import TRIANGLES
+
+
+def sample_frame(w=512, h=512, seed=0):
+    """A deterministic, photo-like test image (so tests need no downloads or extra packages).
+
+    Smooth colour gradients + soft shapes + mild noise: enough texture for the warp,
+    blend and (later) safeguard maths to behave the way they do on a real webcam frame.
+    """
+    rng = np.random.default_rng(seed)
+    yy, xx = np.mgrid[0:h, 0:w].astype(np.float32)
+    img = np.stack([90 + 80 * xx / w, 70 + 90 * yy / h, 140 + 60 * np.sin(xx / 37.0)], -1)
+    cv2.ellipse(img, (w // 2, h // 2), (w // 5, h // 4), 0, 0, 360, (120, 150, 200), -1)   # skin-ish oval
+    cv2.circle(img, (w // 2 - 45, h // 2 - 30), 14, (40, 40, 40), -1)                      # "eyes"
+    cv2.circle(img, (w // 2 + 45, h // 2 - 30), 14, (40, 40, 40), -1)
+    cv2.ellipse(img, (w // 2, h // 2 + 60), (50, 14), 0, 0, 360, (60, 60, 150), -1)        # "mouth"
+    img = cv2.GaussianBlur(img, (0, 0), 2.0) + rng.normal(0, 3, img.shape)
+    return np.clip(img, 0, 255).astype(np.uint8)
 
 
 def tutte_mesh(center=(256, 256), radii=(110, 140)):

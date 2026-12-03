@@ -7,3 +7,6 @@ models/*.onnx
 *.log
 .DS_Store
 .pytest_cache/
+models/*.part
+models/buffalo_l/
+models/.coreml_cache/

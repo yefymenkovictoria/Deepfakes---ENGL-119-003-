@@ -1,4 +1,9 @@
-flask>=3.0
-numpy>=1.26
-opencv-python>=4.9
-mediapipe>=0.10.14
+# Author: Victoria Yefymenko -- ENGL 119 Section 003
+# Exact versions, so the booth laptop runs exactly what was tested (Python 3.12+).
+# All free and open source; no API keys, nothing calls a paid service.
+flask==3.1.3                    # tiny local web server (bound to 127.0.0.1 only)
+numpy==2.5.5                    # arrays / maths
+opencv-contrib-python==5.1.0.95 # image processing; "contrib" because MediaPipe needs it, and
+                                #   installing plain opencv-python too would give two clashing copies
+mediapipe==1.2.3                # Google's face-landmark tracker (468 points per face)
+certifi==2026.11.20             # certificates for the one-time model download on macOS
