@@ -735,3 +735,19 @@ def test_hist_match_moves_face_colours_to_the_live_face():
     out = H.apply_lut_lab(face, H.hist_match_lab(face, live, core, 64))
     lab = lambda x: cv2.cvtColor(x, cv2.COLOR_BGR2LAB).reshape(-1, 3).astype(float)
     assert np.abs(lab(out).mean(0) - lab(live).mean(0)).max() < 4
+
+
+# ------------------------------------------------------------------ step 6: performance rule
+def test_enhancer_detail_on_alternate_frames_only_when_slow():
+    sw = _stubbed_swapper()
+    calls = []
+    sw._add_enhancer_detail = lambda face, enh, blend: calls.append(1) or face
+    f = cv2.resize(sample_frame(), (640, 480))
+    for _ in range(6):
+        sw.render(f, project_face(0), enhancer=object())
+    assert len(calls) == 6                                       # fast: every frame
+    calls.clear(); sw.frame_ms = 150.0                           # pretend we run at ~7 fps
+    for _ in range(6):
+        sw.render(f, project_face(0), enhancer=object())
+        sw.frame_ms = 150.0
+    assert len(calls) == 3                                       # slow: every 2nd frame

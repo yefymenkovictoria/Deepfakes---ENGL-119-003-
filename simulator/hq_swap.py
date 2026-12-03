@@ -94,6 +94,7 @@ YAW_LIMIT = 55.0          # degrees
 PITCH_LIMIT = 40.0        # degrees
 POSE_HYSTERESIS = 5.0     # come back this much further before fading back in
 MIN_DET_SCORE = 0.45      # InsightFace detector confidence below this -> fade out
+SLOW_FPS = 10.0           # below this, the enhancer detail is added on alternate frames only
 FADE_STEP = 0.2           # opacity change per frame: 5 frames from full to none (~0.2 s)
 HOLD_FRAMES = 3           # keep the last alignment this many frames when tracking drops
 
@@ -606,6 +607,7 @@ class HQSwapper:
         """
         if self._latent is None:
             return frame, False
+        t_start = time.perf_counter()
         pose = estimate_pose(mp_pts, frame.shape) if mp_pts is not None else None
         self.debug = {"pose": pose}
         kps = self._keypoints(frame, mp_pts)
@@ -665,9 +667,17 @@ class HQSwapper:
         fake = self._catch_up(fake, then_pts, now_pts)
         face, live, mask = self._lift(frame, fake, M128, Mc, mp_pts, size)
         face = self._temporal_smooth(face)
-        if use_enh:
+        # Below ~10 fps, add the enhancer's detail only on every 2nd frame (the frames in
+        # between still get the swap, colour match and blend; the detail is ~ unchanged).
+        self._frame_no = getattr(self, "_frame_no", 0) + 1
+        slow = getattr(self, "frame_ms", 0.0) > 1000.0 / SLOW_FPS
+        if use_enh and (not slow or self._frame_no % 2 == 0):
             face = self._add_enhancer_detail(face, enhancer, enh_blend)
-        return self._paste(frame, face, mask, Mc, strength * self._alpha), True
+        out = self._paste(frame, face, mask, Mc, strength * self._alpha)
+        ms = (time.perf_counter() - t_start) * 1000
+        self.frame_ms = ms if getattr(self, "frame_ms", 0.0) == 0 else 0.9 * self.frame_ms + 0.1 * ms
+        self.debug["slow"] = slow
+        return out, True
 
     def _pose_ok(self, pose) -> bool:
         """Is the head turned little enough (and the detector sure enough) for a good swap?
