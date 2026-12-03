@@ -68,6 +68,10 @@ CROP = 512                # working size of the aligned face crop (what the enha
 # Enhancer detail is only re-used where the face looks the same as when the enhancer saw
 # it. Brightness change (0-255) at which re-use fades to zero:
 DETAIL_CHANGE_LIMIT = 14.0
+# Frame-to-frame smoothing of the swapped face: how much of the previous frame to keep
+# where nothing moved (0 = none). Changes bigger than TEMPORAL_CHANGE_LIMIT are never smoothed.
+TEMPORAL_KEEP = 0.5
+TEMPORAL_CHANGE_LIMIT = 10.0
 
 
 def _to3x3(M):
@@ -238,12 +242,16 @@ class HQSwapper:
         latent = face.normed_embedding.reshape(1, -1) @ self.swapper.emap   # model-specific mapping
         self._latent = (latent / np.linalg.norm(latent)).astype(np.float32)
         self._last_fake = None
+        self._prev_face = None
         return True
 
     def clear_source(self):
         """Forget the identity fingerprint (biometric data: memory only, dropped on request)."""
         self._latent = None
         self._last_fake = None
+        self._prev_face = None               # last swapped face crop: belongs to the old visitor
+        self._colour_ema = None
+        self._kps_offset = None
         self._kps_filter.reset()
 
     @property
@@ -259,14 +267,34 @@ class HQSwapper:
         swap does not flicker back to the real face.
         """
         bboxes, kpss = self.analysis.det_model.detect(frame, max_num=1)
-        if bboxes.shape[0] and kpss is not None:
-            kps = kpss[0].astype(np.float32)
-        elif mp_pts is not None:
-            kps = mediapipe_keypoints(mp_pts)
+        det = kpss[0].astype(np.float32) if bboxes.shape[0] and kpss is not None else None
+        if mp_pts is not None:
+            kps = self._fuse_keypoints(det, mediapipe_keypoints(mp_pts))
+        elif det is not None:
+            kps = det
         else:
             self._kps_filter.reset()
             return None
         return self._kps_filter(kps, time.monotonic())
+
+    def _fuse_keypoints(self, det, mp):
+        """Steady AND correctly placed key points.
+
+        MediaPipe's points are already smoothed (One-Euro) so they do not jitter, but its
+        "eye centre" and "nose tip" sit a little differently from what inswapper was
+        trained with. InsightFace's own points are placed right but jitter by a pixel or
+        two per frame, and that jitter makes the whole face wobble.
+        So: use MediaPipe's points + a slowly averaged correction towards InsightFace's.
+        The correction is stored in units of eye distance, so it survives moving nearer
+        to or further from the camera.
+        """
+        iod = float(np.linalg.norm(mp[1] - mp[0])) + 1e-6          # eye distance in pixels
+        if det is not None:
+            off = (det - mp) / iod
+            prev = getattr(self, "_kps_offset", None)
+            self._kps_offset = off if prev is None else 0.9 * prev + 0.1 * off
+        off = getattr(self, "_kps_offset", None)
+        return mp if off is None else (mp + off * iod).astype(np.float32)
 
     def render(self, frame, mp_pts=None, strength=1.0, enhancer=None, enh_blend=0.8):
         """Swap the face in `frame`. Returns (output, swapped_this_frame: bool).
@@ -295,6 +323,7 @@ class HQSwapper:
             fake = np.clip(255 * pred[0].transpose(1, 2, 0), 0, 255).astype(np.uint8)[:, :, ::-1]
             self._last_fake = fake
         face, live, mask = self._lift(frame, fake, M128, M512, mp_pts)
+        face = self._temporal_smooth(face)
         if enhancer is not None and enh_blend > 0:
             face = self._add_enhancer_detail(face, enhancer, enh_blend)
         out = self._paste(frame, face, mask, M512, strength)
@@ -364,6 +393,27 @@ class HQSwapper:
         lab = (lab - mf) * gain + ml
         face = cv2.cvtColor(np.clip(lab, 0, 255).astype(np.uint8), cv2.COLOR_LAB2BGR)
         return match_lighting(face, live, mask, fw=270.0, strength=0.5)
+
+    # -- step A3: less flicker ---------------------------------------------------------------
+    def _temporal_smooth(self, face):
+        """Average with the previous frame's face where nothing moved.
+
+        The swap network redraws skin texture from scratch every frame, so fine detail
+        "boils" slightly even when you hold still. In the aligned crop the face does not
+        move, so we can average this frame with the last one, but ONLY where they look
+        alike; a moving mouth or blink is left alone (no ghosting).
+        """
+        prev = getattr(self, "_prev_face", None)
+        self._prev_face = face
+        if prev is None or prev.shape != face.shape:
+            return face
+        g1 = cv2.GaussianBlur(cv2.cvtColor(face, cv2.COLOR_BGR2GRAY), (0, 0), 2).astype(np.float32)
+        g0 = cv2.GaussianBlur(cv2.cvtColor(prev, cv2.COLOR_BGR2GRAY), (0, 0), 2).astype(np.float32)
+        same = np.clip(1.0 - np.abs(g1 - g0) / TEMPORAL_CHANGE_LIMIT, 0, 1)
+        k = (TEMPORAL_KEEP * cv2.GaussianBlur(same, (0, 0), 3))[..., None]
+        out = (face * (1 - k) + prev * k).astype(np.uint8)
+        self._prev_face = out                 # recursive: steadier over several frames
+        return out
 
     # -- step B: enhancer detail ----------------------------------------------------------
     def _add_enhancer_detail(self, face, enhancer, blend):

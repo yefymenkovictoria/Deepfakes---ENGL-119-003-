@@ -369,3 +369,29 @@ def test_open_mouth_shows_the_real_teeth():
     face, live, mask = sw._lift(f, fake, M128, I, pts)
     inner = face[343:357, 236:276].astype(int)
     assert np.abs(inner - f[343:357, 236:276].astype(int)).mean() < 3     # live mouth interior
+
+
+# ------------------------------------------------------------------ stability (step 4)
+def test_fused_keypoints_are_steady_but_follow_the_detector_offset():
+    sw = H.HQSwapper.__new__(H.HQSwapper)
+    mp = np.array([[200, 150], [280, 150], [240, 190], [210, 230], [270, 230]], np.float32)
+    rng = np.random.default_rng(1)
+    true_offset = np.array([0.0, 4.0], np.float32)                  # detector sits 4 px lower
+    outs = [sw._fuse_keypoints(mp + true_offset + rng.normal(0, 2, mp.shape).astype(np.float32), mp)
+            for _ in range(80)]
+    last = np.array(outs[-20:])
+    assert np.abs(last.mean(0) - (mp + true_offset)).max() < 1.0     # follows the detector's placement
+    assert last.std(0).max() < 0.8                                   # but with far less than its 2 px jitter
+
+
+def test_temporal_smoothing_reduces_flicker_but_not_motion():
+    sw = H.HQSwapper.__new__(H.HQSwapper)
+    rng = np.random.default_rng(2)
+    base = np.full((64, 64, 3), 128, np.float32)
+    outs = []
+    for i in range(20):
+        frame = np.clip(base + rng.normal(0, 4, base.shape), 0, 255).astype(np.uint8)   # "boiling" texture
+        outs.append(sw._temporal_smooth(frame).astype(np.float32))
+    assert np.std(np.diff(np.array(outs[5:]), axis=0)) < 0.8 * 4 * np.sqrt(2)          # less frame-to-frame change
+    moved = np.full((64, 64, 3), 220, np.uint8)                                          # big real change
+    assert np.abs(sw._temporal_smooth(moved).astype(int) - 220).mean() < 3               # passes straight through
