@@ -1,3 +1,2 @@
-pytest>=8
-scikit-image>=0.22
-scipy>=1.11
+# Author: Victoria Yefymenko -- only needed to run the tests:  python -m pytest -q tests
+pytest==9.2.0

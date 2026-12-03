@@ -1,8 +1,9 @@
 """Flask server for the Live Deepfake Simulator.
 
-Author: Victoria Yefymenko
+Author: Victoria Yefymenko -- ENGL 119 Section 003
 
-Everything runs locally. Frames arrive from the browser as JPEG, are processed in
+The browser sends each webcam frame here; this file runs face tracking + the deepfake
+engine and sends the synthetic frame back. Everything runs locally. Frames arrive from the browser as JPEG, are processed in
 memory, and are returned; nothing is written to disk. A consent step is enforced
 on the server, not just in the page, and every output frame carries a visible
 "SYNTHETIC" badge so an exported screenshot cannot be passed off as real.
@@ -20,7 +21,7 @@ from flask import Flask, jsonify, request, send_from_directory, Response
 
 from . import safeguards
 from .engine import DeepfakeEngine, Params, Reference
-from .landmarks import FaceTracker, ModelMissing, MODEL_PATH, MODEL_URL
+from .landmarks import FaceTracker, ModelMissing, MODEL_PATH, ensure_model
 
 STATIC = Path(__file__).resolve().parent / "static"
 MAX_W = 480                      # processing width: keeps the live loop responsive on a CPU
@@ -58,11 +59,38 @@ def _badge(img):
     """Burn a disclosure badge into every output frame (cannot be disabled from the UI)."""
     h, w = img.shape[:2]
     text = "SYNTHETIC - ENGL 119 DEMO"
-    scale = max(0.4, w / 1000)
+    scale = max(0.5, w / 900)
     (tw, th), _ = cv2.getTextSize(text, cv2.FONT_HERSHEY_SIMPLEX, scale, 1)
     cv2.rectangle(img, (8, h - th - 20), (tw + 24, h - 8), (20, 20, 20), -1)
     cv2.putText(img, text, (16, h - 14), cv2.FONT_HERSHEY_SIMPLEX, scale, (255, 255, 255), 1, cv2.LINE_AA)
+    # It is drawn on the pixels on the server, after all processing, so the page has
+    # no setting that can turn it off, and a screenshot of the output always includes it.
     return img
+
+
+def _num(args, key, default, lo, hi):
+    """Read one slider value from the URL and clamp it to its legal range.
+
+    Bad or out-of-range input (typos, 'nan', 1e9) must not crash the server or
+    fold the face mesh inside out.
+    """
+    try:
+        v = float(args.get(key, default))
+    except (TypeError, ValueError):
+        return default
+    if v != v:                       # NaN is the only value not equal to itself
+        return default
+    return min(max(v, lo), hi)
+
+
+def _params(args) -> Params:
+    mode = args.get("mode", "forge")
+    return Params(
+        mode=mode if mode in ("forge", "swap") else "forge",
+        smile=_num(args, "smile", 0.0, -1, 1), brow=_num(args, "brow", 0.0, -1, 1),
+        eyes=_num(args, "eyes", 0.0, -1, 1), jaw=_num(args, "jaw", 0.0, -1, 1),
+        nose=_num(args, "nose", 0.0, -1, 1), lips=_num(args, "lips", 0.0, -1, 1),
+        smooth=_num(args, "smooth", 0.35, 0, 1), swap_strength=_num(args, "strength", 1.0, 0, 1))
 
 
 def _consented() -> bool:
@@ -83,9 +111,30 @@ def status():
 
 @app.post("/api/consent")
 def consent():
+    """Issue a session token ONLY if the page sends an explicit 18+ and consent answer.
+
+    WHY on the server too: a gate that exists only in the web page can be skipped by
+    anyone who calls the API directly. Every frame/photo request must carry the token.
+    """
+    body = request.get_json(silent=True) or {}
+    if body.get("adult") is not True or body.get("consent") is not True:
+        return jsonify(error="consent required: confirm you are 18+ and agree"), 400
     token = secrets.token_urlsafe(16)
     _consent_tokens.add(token)
     return jsonify(token=token)
+
+
+@app.post("/api/session/end")
+def end_session():
+    """'Next visitor' button: forget the reference photo and revoke the consent token.
+
+    Nothing was ever written to disk, so dropping the references in memory is all it
+    takes for the previous visitor's face to be gone.
+    """
+    _consent_tokens.discard(request.headers.get("X-Consent-Token", ""))
+    with _lock:
+        _engine.set_reference(None)
+    return jsonify(ok=True)
 
 
 @app.post("/api/reference")
@@ -130,11 +179,7 @@ def frame():
     h, w = img.shape[:2]
     if w > MAX_W:
         img = cv2.resize(img, (MAX_W, int(h * MAX_W / w)), interpolation=cv2.INTER_AREA)
-    a = request.args
-    f = lambda k, d=0.0: float(a.get(k, d))
-    prm = Params(mode=a.get("mode", "forge"), smile=f("smile"), brow=f("brow"), eyes=f("eyes"),
-                 jaw=f("jaw"), nose=f("nose"), lips=f("lips"), smooth=f("smooth", 0.35),
-                 swap_strength=f("strength", 1.0))
+    prm = _params(request.args)
     with _lock:
         t0 = time.perf_counter()
         pts = t.track(img, time.monotonic() - _t0)
@@ -151,14 +196,7 @@ def frame():
 
 
 def main(host="127.0.0.1", port=5000):
-    if not MODEL_PATH.exists():                 # first run: fetch the ~4 MB landmark model
-        try:
-            import urllib.request
-            MODEL_PATH.parent.mkdir(parents=True, exist_ok=True)
-            print("Downloading face-landmark model (one time)...")
-            urllib.request.urlretrieve(MODEL_URL, MODEL_PATH)
-        except Exception as e:
-            print("Model download failed:", e, "\n  Run `python download_models.py` or save it manually.")
+    ensure_model()                              # first run only: fetch the ~4 MB landmark model
     # 127.0.0.1 only: the webcam feed must never be reachable from other machines.
     print(f"\n  Live Deepfake Simulator -> http://{host}:{port}\n")
     app.run(host=host, port=port, threaded=True, debug=False)

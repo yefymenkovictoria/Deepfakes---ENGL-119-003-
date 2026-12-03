@@ -1,33 +1,79 @@
-"""Server tests with a stub tracker (no model needed).  Author: Victoria Yefymenko"""
-import cv2, numpy as np
-from skimage import data
+"""Server tests with a stub face tracker (no webcam or model needed).
+
+Author: Victoria Yefymenko -- ENGL 119 Section 003
+Run:  python -m pytest -q tests
+
+These check the ethics rules are enforced by the SERVER, not just the web page:
+no token without explicit 18+ consent, no frames without a token, and the
+"Next visitor" button really forgets the reference photo.
+"""
+import cv2
 import simulator.app as A
-from tests.synthetic import tutte_mesh
+from tests.synthetic import tutte_mesh, sample_frame
+
+CONSENT = {"adult": True, "consent": True}
 
 
 class Stub:
+    """Pretends to be MediaPipe: always 'finds' a synthetic face in the middle of the image."""
     def track(self, img, t): return tutte_mesh((img.shape[1] // 2, img.shape[0] // 2), (80, 100))
     def detect_still(self, img): return tutte_mesh((img.shape[1] // 2, img.shape[0] // 2), (80, 100))
 
 
 def _jpg():
-    return cv2.imencode(".jpg", cv2.cvtColor(data.astronaut(), cv2.COLOR_RGB2BGR))[1].tobytes()
+    return cv2.imencode(".jpg", sample_frame())[1].tobytes()
+
+
+def _token(c):
+    return c.post("/api/consent", json=CONSENT).get_json()["token"]
 
 
 def setup_function():
     A._tracker = Stub()
+    A._engine.set_reference(None)
 
 
 def test_consent_is_enforced():
     c = A.app.test_client()
     assert c.post("/api/frame", data=_jpg()).status_code == 403
-    tok = c.post("/api/consent").get_json()["token"]
+    tok = _token(c)
     r = c.post("/api/frame?smile=1", data=_jpg(), headers={"X-Consent-Token": tok})
     assert r.status_code == 200 and r.mimetype == "image/jpeg" and r.headers["X-Face"] == "1"
 
 
+def test_consent_needs_explicit_adult_and_agreement():
+    c = A.app.test_client()
+    assert c.post("/api/consent").status_code == 400                                  # no answers
+    assert c.post("/api/consent", json={"adult": True}).status_code == 400            # not agreed
+    assert c.post("/api/consent", json={"adult": "yes", "consent": True}).status_code == 400
+    assert c.post("/api/consent", json=CONSENT).status_code == 200
+
+
 def test_reference_then_swap():
-    c = A.app.test_client(); h = {"X-Consent-Token": c.post("/api/consent").get_json()["token"]}
+    c = A.app.test_client(); h = {"X-Consent-Token": _token(c)}
+    assert c.post("/api/reference", data=_jpg()).status_code == 403                   # needs token
     assert c.post("/api/reference", data=_jpg(), headers=h).status_code == 200
     assert c.post("/api/frame?mode=swap", data=_jpg(), headers=h).status_code == 200
     assert c.delete("/api/reference", headers=h).status_code == 200
+
+
+def test_end_session_forgets_reference_and_revokes_token():
+    c = A.app.test_client(); h = {"X-Consent-Token": _token(c)}
+    c.post("/api/reference", data=_jpg(), headers=h)
+    assert A._engine.reference is not None
+    assert c.post("/api/session/end", headers=h).status_code == 200
+    assert A._engine.reference is None
+    assert c.post("/api/frame", data=_jpg(), headers=h).status_code == 403            # token revoked
+
+
+def test_bad_slider_values_are_clamped_not_crashing():
+    c = A.app.test_client(); h = {"X-Consent-Token": _token(c)}
+    r = c.post("/api/frame?smile=nan&eyes=1e9&jaw=abc&mode=evil", data=_jpg(), headers=h)
+    assert r.status_code == 200
+    p = A._params({"smile": "nan", "eyes": "1e9", "jaw": "abc", "mode": "evil"})
+    assert p.smile == 0.0 and p.eyes == 1.0 and p.jaw == 0.0 and p.mode == "forge"
+
+
+def test_server_binds_to_localhost_only():
+    import inspect
+    assert inspect.signature(A.main).parameters["host"].default == "127.0.0.1"

@@ -7,3 +7,4 @@ models/*.onnx
 *.log
 .DS_Store
 .pytest_cache/
+models/*.part

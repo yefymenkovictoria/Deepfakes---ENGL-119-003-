@@ -1,11 +1,15 @@
 // Author: Victoria Yefymenko - ENGL 119 Section 003
-// Browser side: grab webcam frames, send each to the local server, draw the fake.
-// One frame in flight at a time, so the loop never builds a backlog.
+// Browser side of the demo:
+//  1. ask for consent, then for the webcam;
+//  2. grab a frame, mirror it (people expect a mirror), shrink it to 480 px wide, JPEG it;
+//  3. POST it to the local server (127.0.0.1) and draw the synthetic frame that comes back.
+// Only ONE frame is "in flight" at a time: if the server is slow we simply send fewer
+// frames, instead of queueing up a backlog that would make the video lag further and further behind.
 const $ = (id) => document.getElementById(id);
 const SEND_W = 480, JPEG_Q = 0.8;
 const sliders = ["smile","brow","eyes","jaw","nose","lips","smooth","strength"];
 const defaults = Object.fromEntries(sliders.map(s => [s, $(s).value]));
-let token = null, mode = "forge", compare = false, running = false;
+let token = null, mode = "forge", compare = false, running = false, stream = null;
 const video = document.createElement("video"); video.playsInline = true; video.muted = true;
 const cap = document.createElement("canvas");
 const out = $("out"), orig = $("orig");
@@ -24,8 +28,12 @@ async function checkStatus(){
 $("agree").onchange = () => $("start").disabled = !$("agree").checked;
 $("start").onclick = async () => {
   try{
-    token = (await (await fetch("/api/consent",{method:"POST"})).json()).token;
-    const stream = await navigator.mediaDevices.getUserMedia({video:{width:{ideal:1280},height:{ideal:720},facingMode:"user"},audio:false});
+    // The server refuses to issue a token without these explicit answers (see simulator/app.py).
+    const r = await fetch("/api/consent",{method:"POST", headers:{"Content-Type":"application/json"},
+                                          body: JSON.stringify({adult:true, consent:true})});
+    token = (await r.json()).token;
+    if(!token) throw new Error("consent was not accepted");
+    stream = await navigator.mediaDevices.getUserMedia({video:{width:{ideal:1280},height:{ideal:720},facingMode:"user"},audio:false});
     video.srcObject = stream; await video.play();
     $("gate").classList.add("hide");
     if(await checkStatus()){ running = true; loop(); }
@@ -38,9 +46,12 @@ function params(){
   return q.toString();
 }
 
-let fps = 0, last = performance.now();
+let fps = 0, last = performance.now(), loopId = 0;
 async function loop(){
-  while(running){
+  // Each start gets a new id; an older loop that was mid-request when "Next visitor"
+  // was pressed sees the id changed and quits, so two loops never run at once.
+  const me = ++loopId;
+  while(running && me === loopId){
     const w = SEND_W, h = Math.round(video.videoHeight * w / video.videoWidth) || 360;
     if(cap.width !== w){ cap.width = w; cap.height = h; out.width = orig.width = w; out.height = orig.height = h; }
     const c = cap.getContext("2d");
@@ -80,5 +91,18 @@ $("refFile").onchange = async (e) => {
   refLoaded = r.ok; $("refState").textContent = r.ok ? "reference loaded" : (j.error||"failed");
 };
 $("refClear").onclick = async () => { await fetch("/api/reference",{method:"DELETE",headers:hdr()}); refLoaded=false; $("refFile").value=""; $("refState").textContent="removed"; };
+// "Next visitor": stop the camera, tell the server to forget the reference photo and
+// revoke the token, clear the canvases, and show the consent screen again.
+$("endSession").onclick = async () => {
+  running = false;
+  try{ await fetch("/api/session/end",{method:"POST",headers:hdr()}); }catch(e){}
+  if(stream) stream.getTracks().forEach(t => t.stop());
+  stream = null; token = null; refLoaded = false;
+  $("refFile").value = ""; $("refState").textContent = "";
+  [out, orig].forEach(c => c.getContext("2d").clearRect(0,0,c.width,c.height));
+  sliders.forEach(s => $(s).value = defaults[s]);
+  $("agree").checked = false; $("start").disabled = true;
+  $("gate").classList.remove("hide"); notice("");
+};
 window.addEventListener("beforeunload", () => { running = false; });
 checkStatus();
