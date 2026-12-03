@@ -166,6 +166,15 @@ tests/                 offline tests with synthetic landmarks
   MediaPipe-based mask and key-point fallback, clear fallback to Fast when models or packages are missing.
 - Project venv moved to Python 3.13 (onnxruntime has no 3.15 build). 13 new tests (31 total).
 
+## Licence
+
+This project is free software under the **GNU Affero General Public License v3.0 or later** (see `LICENSE`).
+It re-implements several techniques from [Deep-Live-Cam](https://github.com/hacksider/Deep-Live-Cam)
+(AGPL-3.0), so it is AGPL-3.0 as well. What that means for this repo:
+keep `LICENSE` and `NOTICE`, keep the copyright/SPDX line at the top of each source file, mark changes,
+and anyone who uses the app (even over a network) must be able to get the source; the page footer links to it.
+Model files are not part of the repo and have their own (mostly non-commercial) terms, listed in `NOTICE`.
+
 ## Credits
 
 Face landmarks: Google MediaPipe Face Landmarker. Smoothing: One-Euro filter (Casiez, Roussel & Vogel, 2012).

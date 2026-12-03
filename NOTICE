@@ -1,0 +1,49 @@
+Who Owns Your Face? Live Deepfake Simulator
+Copyright (C) 2026 Victoria Yefymenko
+ENGL 119 Section 003, University of Waterloo (Dr. Jessica Van De Kemp)
+
+This program is free software: you can redistribute it and/or modify it under the terms of
+the GNU Affero General Public License as published by the Free Software Foundation, either
+version 3 of the License, or (at your option) any later version. See LICENSE.
+It is distributed WITHOUT ANY WARRANTY. Source code:
+https://github.com/yefymenkovictoria/Deepfakes---ENGL-119-003-
+
+-------------------------------------------------------------------------------
+Third-party work this project builds on
+-------------------------------------------------------------------------------
+
+Deep-Live-Cam  (https://github.com/hacksider/Deep-Live-Cam, by hacksider and contributors)
+  Licence: GNU AGPL-3.0. Studied at commit 08896a5. No files were copied; several techniques
+  were re-implemented in this project's own code, which is why this project is AGPL-3.0 too.
+  Each adapted idea is marked "Adapted from Deep-Live-Cam" in the source. Summary:
+    - running the swap network on a background thread and pasting its newest result with the
+      CURRENT frame's alignment (their AsyncLiveSwapper)            -> simulator/hq_swap.py
+    - preferring the fp16 inswapper model                            -> simulator/hq_swap.py
+    - a cached, heavily blurred elliptical paste mask in aligned-face
+      space                                                          -> simulator/hq_swap.py
+    - a "mouth mask size" control that grows the real-mouth region
+      towards the chin                                               -> simulator/hq_swap.py
+    - a sharpness control for the swapped face                       -> simulator/hq_swap.py
+    - GFPGAN as an ONNX enhancer with the FFHQ 512 alignment         -> simulator/enhancer.py
+    - running the face detector on the GPU so it overlaps with the
+      swap network on the Neural Engine                              -> simulator/hq_swap.py
+    - keeping the last swap through a short face-detection gap       -> simulator/hq_swap.py
+  Changes made: everything was rewritten for a Flask + browser pipeline with MediaPipe
+  landmarks; see README "What we ported and what we changed".
+
+InsightFace  (https://github.com/deepinsight/insightface)
+  The insightface Python package (code under the MIT licence) is used as a dependency.
+  The inswapper_128 and buffalo_l model files are, as far as we know, released for
+  non-commercial research use only (not verified by us; check before any other use).
+
+GFPGAN  (https://github.com/TencentARC/GFPGAN, Wang et al. 2021) - face restoration model,
+  used as an optional enhancer (GFPGANv1.4.onnx). Code released under Apache-2.0; check the
+  terms of the model weights before any other use (not verified by us).
+
+CodeFormer  (https://github.com/sczhou/CodeFormer, Zhou et al. 2022) - optional enhancer.
+  Released under a non-commercial licence as far as we know (not verified by us).
+
+MediaPipe (Google, Apache-2.0), OpenCV (Apache-2.0), Flask (BSD-3-Clause),
+NumPy (BSD-3-Clause), onnxruntime (MIT) are used as dependencies.
+
+Model files are NOT part of this repository and are not covered by its licence.

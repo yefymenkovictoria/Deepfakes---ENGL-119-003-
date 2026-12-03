@@ -1,3 +1,5 @@
+# Copyright (C) 2026 Victoria Yefymenko
+# SPDX-License-Identifier: AGPL-3.0-or-later
 """Offline tests of the warp/blend maths (no webcam or MediaPipe model needed).
 
 Author: Victoria Yefymenko -- ENGL 119 Section 003

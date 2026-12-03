@@ -1,3 +1,5 @@
+# Copyright (C) 2026 Victoria Yefymenko
+# SPDX-License-Identifier: AGPL-3.0-or-later
 """Safeguard hook points (placeholders for the next project phase).
 
 Author: Victoria Yefymenko

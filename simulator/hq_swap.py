@@ -1,3 +1,5 @@
+# Copyright (C) 2026 Victoria Yefymenko
+# SPDX-License-Identifier: AGPL-3.0-or-later
 """OPTIONAL "HQ Swap" backend: a neural face swap with InsightFace's inswapper_128.
 
 Author: Victoria Yefymenko -- ENGL 119 Section 003

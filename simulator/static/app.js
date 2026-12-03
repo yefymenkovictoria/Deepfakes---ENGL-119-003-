@@ -1,3 +1,5 @@
+// Copyright (C) 2026 Victoria Yefymenko
+// SPDX-License-Identifier: AGPL-3.0-or-later
 // Author: Victoria Yefymenko - ENGL 119 Section 003
 // Browser side of the demo:
 //  1. ask for consent, then for the webcam;

@@ -1,3 +1,5 @@
+# Copyright (C) 2026 Victoria Yefymenko
+# SPDX-License-Identifier: AGPL-3.0-or-later
 """Tests for the OPTIONAL HQ Swap backend: the Fast/HQ switch and the missing-model fallback.
 
 Author: Victoria Yefymenko -- ENGL 119 Section 003

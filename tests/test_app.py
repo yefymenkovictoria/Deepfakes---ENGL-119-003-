@@ -1,3 +1,5 @@
+# Copyright (C) 2026 Victoria Yefymenko
+# SPDX-License-Identifier: AGPL-3.0-or-later
 """Server tests with a stub face tracker (no webcam or model needed).
 
 Author: Victoria Yefymenko -- ENGL 119 Section 003
