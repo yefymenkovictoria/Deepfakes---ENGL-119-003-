@@ -335,3 +335,37 @@ def test_colour_match_pulls_skin_tone_towards_live_face():
 
 def test_forehead_fades_out_before_the_hairline():
     assert H.FOREHEAD_FADE[60, 256] == 0.0 and H.FOREHEAD_FADE[300, 256] == 1.0
+
+
+# ------------------------------------------------------------------ mouth (step 3)
+def _mouth_pts(open_px):
+    """A synthetic MediaPipe-like point set with only the inner lips placed (mouth at 256,350)."""
+    pts = np.zeros((468, 2), np.float32)
+    n = len(H.INNER_LIPS)
+    for k, idx in enumerate(H.INNER_LIPS):
+        ang = 2 * np.pi * k / n
+        pts[idx] = (256 - 50 * np.cos(ang), 350 + open_px * np.sin(ang))
+    return pts
+
+
+def test_mouth_mask_is_empty_when_closed_and_present_when_open():
+    I = np.array([[1, 0, 0], [0, 1, 0]], np.float32)                      # crop == frame
+    assert H.mouth_mask_512(_mouth_pts(0.5), I).max() == 0
+    open_m = H.mouth_mask_512(_mouth_pts(25), I)
+    assert open_m[350, 256] > 0.95 and open_m[100, 100] == 0
+    half = H.mouth_mask_512(_mouth_pts(2.5), I)                           # lips just parting: partial
+    assert 0 < half[350, 256] < open_m[350, 256]
+
+
+def test_open_mouth_shows_the_real_teeth():
+    sw = H.HQSwapper.__new__(H.HQSwapper)
+    f = cv2.resize(sample_frame(), (512, 512))
+    pts = _mouth_pts(25)
+    pts[H.FACE_OVAL] = [(256 + 200 * np.cos(a), 280 + 230 * np.sin(a))
+                        for a in np.linspace(0, 2 * np.pi, len(H.FACE_OVAL), endpoint=False)]
+    I = np.array([[1, 0, 0], [0, 1, 0]], np.float32)
+    M128 = np.array([[0.25, 0, 0], [0, 0.25, 0]], np.float32)            # 512 frame -> 128 crop
+    fake = np.full((128, 128, 3), 30, np.uint8)                           # a very different "face"
+    face, live, mask = sw._lift(f, fake, M128, I, pts)
+    inner = face[343:357, 236:276].astype(int)
+    assert np.abs(inner - f[343:357, 236:276].astype(int)).mean() < 3     # live mouth interior

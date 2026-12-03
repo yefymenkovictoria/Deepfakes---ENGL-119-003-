@@ -89,6 +89,31 @@ def _forehead_fade():
 FOREHEAD_FADE = _forehead_fade()
 
 
+# Inner edge of the lips (MediaPipe numbering), going round the mouth opening.
+INNER_LIPS = [78, 95, 88, 178, 87, 14, 317, 402, 318, 324, 308, 415, 310, 311, 312, 13, 82, 81, 80, 191]
+
+
+def mouth_mask_512(mp_pts, M512):
+    """Soft mask of the OPEN mouth (teeth, tongue) in the 512 crop; all zero when closed.
+
+    inswapper draws the inside of the mouth at only 128 px, so teeth smear when people talk.
+    We put the user's REAL mouth interior back inside the swapped lips. The mask:
+      * follows the inner lip contour, shrunk ~2 px so the user's own lip edge stays hidden;
+      * fades in with how open the mouth is (no popping when the lips just part).
+    """
+    lips = cv2.transform(mp_pts[INNER_LIPS][None].astype(np.float32), M512)[0]
+    width = float(np.linalg.norm(lips[0] - lips[10])) + 1e-6          # corner to corner
+    area = abs(cv2.contourArea(lips))
+    openness = area / (width * width)                                  # 0 closed ... ~0.4 wide open
+    weight = float(np.clip((openness - 0.02) / 0.05, 0, 1))
+    m = np.zeros((CROP, CROP), np.uint8)
+    if weight > 0:
+        cv2.fillPoly(m, [np.round(lips).astype(np.int32)], 255)
+        m = cv2.erode(m, np.ones((5, 5), np.uint8))
+        m = cv2.GaussianBlur(m, (0, 0), 2.5)
+    return (m.astype(np.float32) / 255.0) * weight
+
+
 def lab_stats(img, m):
     lab = cv2.cvtColor(img, cv2.COLOR_BGR2LAB).astype(np.float32)
     px = lab[m]
@@ -309,6 +334,10 @@ class HQSwapper:
             mask = default_face_mask_512()
         mask = (cv2.min(mask, cover).astype(np.float32) * FOREHEAD_FADE).astype(np.uint8)
         face = self._match_colour(face, live, mask)
+        if mp_pts is not None:
+            mm = mouth_mask_512(mp_pts, M512)[..., None]
+            if mm.max() > 0:      # real teeth/tongue inside the swapped lips
+                face = (face * (1 - mm) + live * mm).astype(np.uint8)
         return face, live, mask
 
     # -- step A2: skin tone + light direction ---------------------------------------------
