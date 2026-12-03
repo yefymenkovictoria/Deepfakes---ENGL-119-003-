@@ -42,12 +42,15 @@ python download_models.py                 # one time, ~4 MB; do this BEFORE the 
 python app.py
 ```
 
-Open **http://127.0.0.1:5000**, tick the consent box, allow the camera.
+Open **http://127.0.0.1:5000**. The page has two panels: your **live camera** on the left, the
+**deepfake** on the right (stamped SYNTHETIC). Below them: tick the consent box, choose a reference photo
+(consenting adults only), press **Start**. **Stop** turns the camera off and makes the server forget the
+reference photo, the identity and the consent token (do this between visitors).
+There are no sliders or mode switches: the page always runs the face swap with the HQ backend and the GFPGAN
+enhancer, and falls back to the classical swap (with a note) if the HQ models are not installed.
+Developer overlay (landmarks, mask edge, head pose, swap opacity): open **http://127.0.0.1:5000/?debug=1**.
 Use the browser (Chrome/Safari) for the camera: the browser asks for camera permission, not Python.
 In VS Code: open the folder, open the terminal (Ctrl/Cmd + `), and run the commands above.
-
-Between visitors press **Next visitor (forget everything)**: it stops the camera, drops the reference photo
-from memory, revokes the consent token and shows the consent screen again.
 
 Run the tests (no camera or model needed): `pip install -r requirements-dev.txt && python -m pytest -q tests`
 
@@ -121,6 +124,60 @@ Same rules as the rest of the demo: consent token required, SYNTHETIC badge burn
 127.0.0.1 only, reference photo and identity fingerprint kept in memory only and dropped by
 Remove reference / Next visitor. To smoke-test the real model: `HQ_TESTS=1 python -m pytest -q tests`.
 
+## What we ported, and what we changed for head-turn robustness
+
+The HQ backend borrows ideas (never files) from two open-source projects, re-implemented in our own code
+with comments next to each adapted technique: **Deep-Live-Cam** (AGPL-3.0) and **DeepFaceLab** (GPL-3.0).
+Speeds below were measured on this MacBook Air (Apple silicon, CoreML), server-side, on the synthetic test
+face; they are **demo measurements, not benchmarks**, and they vary when other apps use the GPU.
+
+**From Deep-Live-Cam (speed):**
+- fp16 swap model, run in CoreML's MLProgram format: ~44 ms per swap instead of ~74 ms (fp32). In CoreML's
+  default format the fp16 model was 4-5x *slower*, which is why the format matters.
+- The swap network runs in a background thread ("newest job only", `simulator/workers.py`); each frame pastes
+  its newest face at the current head position. A face that jumps or changes size sharply is treated as a new
+  person; after the face is lost, the last result is kept for 0.5 s.
+- GFPGAN v1.4 (~150 ms) as the default enhancer, CodeFormer optional; a cached soft elliptical paste mask.
+- Not ported, and why: video-file processing, many-face/face-mapping modes and their GUI (the booth only needs
+  one live face in the browser); CUDA/DirectML/OpenVINO paths (no such hardware here); their ONNX graph
+  rewrites (no speed gain on onnxruntime 1.32, measured); their opennsfw2 filter (needs Keras plus a weights
+  download; the consent gate covers the booth instead); their model downloader (we never download models);
+  GPEN enhancers; the mouth-mask-size and sharpness sliders (tried, removed: the booth runs a plain face swap).
+
+**Head turns (with DeepFaceLab's ideas).** `tools/headturn_report.py --synthetic` turns MediaPipe's average 3D
+face to exact angles and measures the pipeline (results in `docs/headturn_synthetic.md`); given a recorded clip
+of a consenting adult it reports per-yaw tracking, transform jumps, seam colour error and flicker.
+- **Diagnosis:** with exact landmarks the old mask leaked only ~1-1.5 % even at 80 deg, so the visible glitches came
+  from (1) the async swap pasting a one-frame-old face, which slid ~4 px per frame during a 120 deg/s turn, and
+  (2) landmark errors on the far side of a turned face.
+- **Head pose** (yaw/pitch/roll) from the 468 landmarks with solvePnP against MediaPipe's 3D face, read from the
+  landmark model file we already have (`simulator/headpose.py`, ~0.1 ms).
+- **Stable alignment:** each crop's transform (centre, angle, size) is smoothed with a One-Euro filter, not just
+  the points (crop jitter ~30 % of raw); the old face is **warped to the current landmarks** before pasting
+  (`simulator/meshwarp.py`, ~0.8 ms), which cut the mismatch during a turn by ~30 % near frontal and ~50 % at
+  45-70 deg; the InsightFace key-point correction is learned only while facing the camera.
+- **Mask** from the mesh triangles that face the camera (the far cheek drops out by itself), shrunk and
+  feathered more as the head turns, far side cut back by up to 3 %. With far-side landmarks 4 % too far out it
+  leaks less than the old outline hull at every angle (e.g. 3.2 % -> 2.4 % at 60 deg). The real mouth interior
+  is shown only when the mouth is open.
+- **Graceful fallback:** past 55 deg yaw or 40 deg pitch, or when the detector is unsure, the swap fades out over
+  ~0.2 s instead of breaking, and fades back in 5 deg inside the limit; a 1-3 frame tracking drop holds the last
+  alignment while fading. New faces fade in.
+- **Realism:** Reinhard LAB colour transfer (default) or LAB histogram matching (`COLOUR_MODE = "hist"`; compare
+  them on a clip with `--colour`), multi-band seam blend, GFPGAN on the aligned crop only, camera-grain matching.
+- **Performance:** the reference embedding is computed once; below 10 fps the enhancer detail is applied on
+  alternate frames.
+
+**Measured speed now:** enhancer off: video loop ~60 fps, swapped face refreshed ~24 times a second; GFPGAN on:
+~30 fps video, ~21-22 swapped faces a second. In the browser the webcam (~30 fps) is the limit.
+
+**Remaining artefacts (honest):** it is not indistinguishable from real. Past ~55 deg of yaw the swap fades out
+by design, so profiles show the real face. Hairline and ears stay the visitor's own. During fast turns the
+expression lags one network run (~45 ms) and parts of the face that come into view cannot be recreated by the
+catch-up warp. Strong side light is only partly matched. Teeth can show a seam when laughing. The head-turn
+numbers above come from synthetic geometry; real-footage numbers need `tools/headturn_report.py` on a recorded
+clip of a consenting adult.
+
 ## Ethics and privacy (built in)
 
 - Consent gate in the page **and** enforced by the server: no token without an explicit "18+ and I agree",
@@ -141,8 +198,14 @@ simulator/
   app.py               Flask server (consent, frames, reference photo, next visitor)
   hq_swap.py           OPTIONAL neural "HQ Swap" backend (InsightFace inswapper_128)
   enhancer.py          OPTIONAL face enhancer for HQ (CodeFormer/GFPGAN, background thread)
+  headpose.py          head pose (yaw/pitch/roll) from landmarks
+  meshwarp.py          fast landmark warp (catches up the async swap)
+  workers.py           background "newest job only" worker
+  debug_view.py        developer overlay (?debug=1)
   safeguards.py        hook points for the four safeguards (Stage 1)
   static/              browser UI
+tools/headturn_report.py  head-turn diagnosis (synthetic sweep or a recorded consenting clip)
+docs/                  diagnosis reports
 tests/                 offline tests with synthetic landmarks
 ```
 
@@ -170,7 +233,8 @@ tests/                 offline tests with synthetic landmarks
 
 This project is free software under the **GNU Affero General Public License v3.0 or later** (see `LICENSE`).
 It re-implements several techniques from [Deep-Live-Cam](https://github.com/hacksider/Deep-Live-Cam)
-(AGPL-3.0), so it is AGPL-3.0 as well. What that means for this repo:
+(AGPL-3.0), so it is AGPL-3.0 as well, and ideas from [DeepFaceLab](https://github.com/iperov/DeepFaceLab)
+(GPL-3.0; GPL-3.0 and AGPL-3.0 may be combined, section 13 of both licences; no DeepFaceLab code was copied). What that means for this repo:
 keep `LICENSE` and `NOTICE`, keep the copyright/SPDX line at the top of each source file, mark changes,
 and anyone who uses the app (even over a network) must be able to get the source; the page footer links to it.
 Model files are not part of the repo and have their own (mostly non-commercial) terms, listed in `NOTICE`.
@@ -178,5 +242,7 @@ Model files are not part of the repo and have their own (mostly non-commercial) 
 ## Credits
 
 Face landmarks: Google MediaPipe Face Landmarker. Smoothing: One-Euro filter (Casiez, Roussel & Vogel, 2012).
-Colour transfer: Reinhard et al. (2001). Optional HQ swap: InsightFace (inswapper_128, buffalo_l; research use only). Poisson blending: Pérez, Gangnet & Blake (2003).
+Colour transfer: Reinhard et al. (2001). Head pose, transform smoothing, hull masks and histogram
+matching: ideas from DeepFaceLab (iperov). Async swap, fp16 model, elliptical mask: ideas from Deep-Live-Cam
+(hacksider). Optional HQ swap: InsightFace (inswapper_128, buffalo_l; research use only). Poisson blending: Pérez, Gangnet & Blake (2003).
 Code and design: Victoria Yefymenko.

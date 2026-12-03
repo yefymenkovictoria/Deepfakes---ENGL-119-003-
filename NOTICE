@@ -21,15 +21,26 @@ Deep-Live-Cam  (https://github.com/hacksider/Deep-Live-Cam, by hacksider and con
     - preferring the fp16 inswapper model                            -> simulator/hq_swap.py
     - a cached, heavily blurred elliptical paste mask in aligned-face
       space                                                          -> simulator/hq_swap.py
-    - a "mouth mask size" control that grows the real-mouth region
-      towards the chin                                               -> simulator/hq_swap.py
-    - a sharpness control for the swapped face                       -> simulator/hq_swap.py
+    - a one-slot "newest job only" worker with a generation counter  -> simulator/workers.py
     - GFPGAN as an ONNX enhancer with the FFHQ 512 alignment         -> simulator/enhancer.py
-    - running the face detector on the GPU so it overlaps with the
-      swap network on the Neural Engine                              -> simulator/hq_swap.py
     - keeping the last swap through a short face-detection gap       -> simulator/hq_swap.py
   Changes made: everything was rewritten for a Flask + browser pipeline with MediaPipe
   landmarks; see README "What we ported and what we changed".
+
+DeepFaceLab  (https://github.com/iperov/DeepFaceLab, by iperov and contributors)
+  Licence: GNU GPL-3.0. Studied at commit e4b7543 (read-only reference). No files or code were
+  copied; ideas were re-implemented in this project's own code. GPL-3.0 and AGPL-3.0 may be
+  combined (section 13 of both licences), so adapting its ideas or code is compatible with this
+  project's AGPL-3.0; had code been copied, its copyright notice would have to stay with it.
+  Each adapted idea is marked "Adapted from DeepFaceLab" in the source:
+    - head pose from landmarks with solvePnP against a 3D mean face
+      (estimate_pitch_yaw_roll)                                      -> simulator/headpose.py
+    - smoothing the face crop's transform (centre, angle, size) rather than the points
+      (get_averaged_transform_mat; we use a causal One-Euro filter)  -> simulator/hq_swap.py
+    - a face mask from the landmark hull warped with the face, eroded and blurred relative
+      to face size (get_image_hull_mask, blur_image_hull_mask)       -> simulator/hq_swap.py
+    - LAB histogram matching as a colour-transfer option
+      (channel_hist_match)                                           -> simulator/hq_swap.py
 
 InsightFace  (https://github.com/deepinsight/insightface)
   The insightface Python package (code under the MIT licence) is used as a dependency.
