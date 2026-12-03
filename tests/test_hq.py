@@ -309,3 +309,29 @@ def test_512_pipeline_round_trip_is_aligned():
     m = cv2.warpAffine(mask, cv2.invertAffineTransform(M512), (480, 360)) > 200
     assert m.sum() > 500
     assert np.abs(out[m].astype(int) - f[m].astype(int)).mean() < 6   # only resampling blur + grain
+
+
+# ------------------------------------------------------------------ colour + seams (step 2)
+def test_pyramid_blend_limits_and_soft_seam():
+    base = np.full((64, 64, 3), 50, np.float32)
+    top = np.full((64, 64, 3), 200, np.float32)
+    assert np.allclose(H.pyramid_blend(base, top, np.ones((64, 64), np.float32)), 200, atol=0.5)
+    assert np.allclose(H.pyramid_blend(base, top, np.zeros((64, 64), np.float32)), 50, atol=0.5)
+    hard = np.zeros((64, 64), np.float32); hard[:, 32:] = 1
+    out = H.pyramid_blend(base, top, hard)[32, :, 0]
+    assert np.abs(np.diff(out)).max() < 150 * 0.6        # the 150-level step is spread out, no hard edge
+
+
+def test_colour_match_pulls_skin_tone_towards_live_face():
+    sw = H.HQSwapper.__new__(H.HQSwapper)
+    live = np.zeros((512, 512, 3), np.uint8); live[:] = (90, 120, 170)      # warm skin (BGR)
+    face = np.zeros((512, 512, 3), np.uint8); face[:] = (150, 120, 110)     # blue-ish swap
+    mask = np.zeros((512, 512), np.uint8); mask[150:400, 150:400] = 255
+    out = sw._match_colour(face, live, mask)
+    err_before = np.abs(face[200:350, 200:350].astype(int) - live[200:350, 200:350]).mean()
+    err_after = np.abs(out[200:350, 200:350].astype(int) - live[200:350, 200:350]).mean()
+    assert err_after < 0.3 * err_before
+
+
+def test_forehead_fades_out_before_the_hairline():
+    assert H.FOREHEAD_FADE[60, 256] == 0.0 and H.FOREHEAD_FADE[300, 256] == 1.0

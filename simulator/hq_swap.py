@@ -41,7 +41,8 @@ from pathlib import Path
 import cv2
 import numpy as np
 
-from .engine import (EYE_L_RING, EYE_R_RING, FACE_OVAL, MOUTH_L, MOUTH_R, NOSE_TIP, match_grain)
+from .engine import (EYE_L_RING, EYE_R_RING, FACE_OVAL, MOUTH_L, MOUTH_R, NOSE_TIP, match_grain,
+                     match_lighting)
 from .landmarks import OneEuro
 from .enhancer import FFHQ_512, AsyncEnhancer, EnhancerUnavailable, FaceEnhancer, find_enhancer, \
     missing_message as enhancer_missing_message
@@ -71,6 +72,47 @@ DETAIL_CHANGE_LIMIT = 14.0
 
 def _to3x3(M):
     return np.vstack([M, [0.0, 0.0, 1.0]])
+
+
+def _forehead_fade():
+    """Vertical ramp in the 512 crop: 0 near the hairline, 1 from the brows down.
+
+    The hairline is where a pasted face looks most fake (skin meets someone else's hair).
+    Fading the swap out over the upper forehead lets the real forehead and hair take over.
+    """
+    y = np.arange(CROP, dtype=np.float32)
+    t = np.clip((y - 95.0) / (165.0 - 95.0), 0, 1)
+    ramp = t * t * (3 - 2 * t)                                   # smoothstep
+    return np.repeat(ramp[:, None], CROP, axis=1)
+
+
+FOREHEAD_FADE = _forehead_fade()
+
+
+def lab_stats(img, m):
+    lab = cv2.cvtColor(img, cv2.COLOR_BGR2LAB).astype(np.float32)
+    px = lab[m]
+    return px.mean(0), px.std(0) + 1e-3
+
+
+def pyramid_blend(base, top, alpha, levels=4):
+    """Laplacian-pyramid ("multi-band") blend of `top` over `base` (Burt & Adelson 1983).
+
+    Each image is split into frequency bands. Coarse bands (overall brightness/colour)
+    are blended over a WIDE soft edge, fine bands (pores, eyelashes) over a NARROW one.
+    Result: no visible seam, and no blurry halo either. Works on float32 arrays.
+    """
+    gb, gt, ga = [base], [top], [alpha]
+    for _ in range(levels):
+        gb.append(cv2.pyrDown(gb[-1])); gt.append(cv2.pyrDown(gt[-1])); ga.append(cv2.pyrDown(ga[-1]))
+    out = gt[-1] * ga[-1][..., None] + gb[-1] * (1 - ga[-1][..., None])
+    for i in range(levels - 1, -1, -1):
+        size = (gb[i].shape[1], gb[i].shape[0])
+        lb = gb[i] - cv2.pyrUp(gb[i + 1], dstsize=size)
+        lt = gt[i] - cv2.pyrUp(gt[i + 1], dstsize=size)
+        a = ga[i][..., None]
+        out = cv2.pyrUp(out, dstsize=size) + lt * a + lb * (1 - a)
+    return out
 
 
 def default_face_mask_512():
@@ -265,7 +307,34 @@ class HQSwapper:
             mask = cv2.GaussianBlur(mask, (0, 0), 10)
         else:
             mask = default_face_mask_512()
-        return face, live, cv2.min(mask, cover)
+        mask = (cv2.min(mask, cover).astype(np.float32) * FOREHEAD_FADE).astype(np.uint8)
+        face = self._match_colour(face, live, mask)
+        return face, live, mask
+
+    # -- step A2: skin tone + light direction ---------------------------------------------
+    def _match_colour(self, face, live, mask):
+        """Make the swapped face's skin tone and lighting match the live face.
+
+        1. LAB mean/spread (Reinhard et al. 2001) inside the face, so skin tone and contrast
+           match the real camera image. The statistics are averaged over recent frames,
+           so the colour does not pulse when the mask changes a little.
+        2. Low-frequency lighting match (engine.match_lighting): light from the left
+           stays light from the left.
+        """
+        core = mask > 200
+        if core.sum() < 500:
+            return face
+        mf, sf = lab_stats(face, core)
+        ml, sl = lab_stats(live, core)
+        cur = np.stack([mf, sf, ml, sl])
+        prev = getattr(self, "_colour_ema", None)
+        self._colour_ema = cur if prev is None else 0.7 * prev + 0.3 * cur
+        mf, sf, ml, sl = self._colour_ema
+        gain = np.clip(sl / sf, 0.8, 1.25)
+        lab = cv2.cvtColor(face, cv2.COLOR_BGR2LAB).astype(np.float32)
+        lab = (lab - mf) * gain + ml
+        face = cv2.cvtColor(np.clip(lab, 0, 255).astype(np.uint8), cv2.COLOR_LAB2BGR)
+        return match_lighting(face, live, mask, fw=270.0, strength=0.5)
 
     # -- step B: enhancer detail ----------------------------------------------------------
     def _add_enhancer_detail(self, face, enhancer, blend):
@@ -309,8 +378,21 @@ class HQSwapper:
         back = cv2.warpAffine(face, IM, (w, h), flags=cv2.INTER_LINEAR, borderMode=cv2.BORDER_REPLICATE)
         m = cv2.warpAffine(mask, IM, (w, h), flags=cv2.INTER_LINEAR, borderValue=0)
         back = match_grain(back, frame, m)            # upscaled faces are too clean
-        a = (m.astype(np.float32) / 255.0 * float(np.clip(strength, 0, 1)))[..., None]
-        return np.clip(frame * (1 - a) + back * a, 0, 255).astype(np.uint8)
+        a = m.astype(np.float32) / 255.0 * float(np.clip(strength, 0, 1))
+        ys, xs = np.nonzero(m)
+        if len(xs) < 50:
+            return frame
+        # Blend only the box around the face (fast), padded and rounded to a multiple
+        # of 16 so the pyramid's halving steps divide evenly.
+        pad = 16
+        x0, y0 = max(0, xs.min() - pad), max(0, ys.min() - pad)
+        x1, y1 = min(w, xs.max() + pad), min(h, ys.max() + pad)
+        x1 = min(w, x0 + ((x1 - x0 + 15) // 16) * 16); y1 = min(h, y0 + ((y1 - y0 + 15) // 16) * 16)
+        out = frame.copy()
+        roi = pyramid_blend(frame[y0:y1, x0:x1].astype(np.float32), back[y0:y1, x0:x1].astype(np.float32),
+                            a[y0:y1, x0:x1])
+        out[y0:y1, x0:x1] = np.clip(roi, 0, 255).astype(np.uint8)
+        return out
 
 
 class HQManager:
