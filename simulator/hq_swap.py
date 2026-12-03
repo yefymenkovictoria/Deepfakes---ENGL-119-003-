@@ -144,6 +144,20 @@ def mouth_mask_512(mp_pts, M512, size=CROP):
     return (m.astype(np.float32) / 255.0) * weight
 
 
+@functools.lru_cache(maxsize=2)
+def soft_ellipse_128(axis=0.44, blur=12.0):
+    """Soft elliptical alpha in inswapper's aligned 128 crop, made ONCE and cached.
+
+    Warping a plain white square left the crop's straight edges near-opaque, and they
+    could show as a faint box at the jaw. An ellipse fades the corners out completely.
+    Adapted from Deep-Live-Cam (AGPL-3.0): axes 0.44 x size, Gaussian blur sigma 12.
+    """
+    m = np.zeros((128, 128), np.uint8)
+    r = int(128 * axis)
+    cv2.ellipse(m, (64, 64), (r, r), 0, 0, 360, 255, -1)
+    return cv2.GaussianBlur(m, (31, 31), blur)
+
+
 def lab_stats(img, m):
     lab = cv2.cvtColor(img, cv2.COLOR_BGR2LAB).astype(np.float32)
     px = lab[m]
@@ -435,9 +449,9 @@ class HQSwapper:
                               borderMode=cv2.BORDER_REPLICATE)
         up = cv2.warpAffine(fake128, A, (size, size), flags=cv2.INTER_CUBIC,
                             borderMode=cv2.BORDER_REPLICATE)
-        cover = cv2.warpAffine(np.full((128, 128), 255, np.uint8), A, (size, size), borderValue=0)
-        e = max(3, int(9 * k) | 1)
-        cover = cv2.GaussianBlur(cv2.erode(cover, np.ones((e, e), np.uint8)), (0, 0), 4 * k)
+        # Where the swap network's output may be used: its 128 crop, as a soft ellipse
+        # (cached, already feathered, so it only needs warping: no per-frame blur).
+        cover = cv2.warpAffine(soft_ellipse_128(), A, (size, size), flags=cv2.INTER_LINEAR, borderValue=0)
         c = (cover.astype(np.float32) / 255.0)[..., None]
         face = (up * c + live * (1 - c)).astype(np.uint8)
         if mp_pts is not None:

@@ -534,3 +534,11 @@ def test_face_loss_keeps_result_briefly_then_forgets(monkeypatch):
     sw.render(f)
     assert sw._net.latest() is None                    # gone > 0.5 s: dropped
     sw._net.close()
+
+
+# ------------------------------------------------------------------ masks (Deep-Live-Cam port, step 4)
+def test_soft_ellipse_has_no_hard_corners():
+    m = H.soft_ellipse_128()
+    assert m.shape == (128, 128) and m[64, 64] == 255
+    assert m[0, 0] == 0 and m[0, 127] == 0 and m[127, 0] == 0 and m[127, 127] == 0
+    assert H.soft_ellipse_128() is m                       # made once, then cached
