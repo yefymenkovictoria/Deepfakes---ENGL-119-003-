@@ -203,8 +203,6 @@ def _render_hq(img, pts, prm, enhance=False, enh_blend=0.8):
         else:
             notes.append(_hq.enh_reason or "enhancer unavailable")
     out, _ = _hq.swapper.render(base, pts, prm.swap_strength, enhancer=enhancer, enh_blend=enh_blend)
-    if st["every_other"]:
-        notes.append("swapping every 2nd frame to keep up")
     return out, "; ".join(notes)
 
 

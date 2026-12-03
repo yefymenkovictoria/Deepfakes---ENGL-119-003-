@@ -47,6 +47,7 @@ import numpy as np
 from .engine import (EYE_L_RING, EYE_R_RING, FACE_OVAL, MOUTH_L, MOUTH_R, NOSE_TIP, match_grain,
                      match_lighting)
 from .landmarks import OneEuro
+from .workers import LatestOnlyWorker
 from .enhancer import FFHQ_512, AsyncEnhancer, EnhancerUnavailable, FaceEnhancer, find_enhancer, \
     missing_message as enhancer_missing_message, ENHANCERS, COREML_CACHE, DEFAULT_KIND as DEFAULT_ENHANCER
 
@@ -71,7 +72,13 @@ _TEMPLATE_128 = np.array([[38.2946, 51.6963], [73.5318, 51.5014], [56.0252, 71.7
                           [41.5493, 92.3655], [70.7299, 92.2041]], np.float32)
 _TEMPLATE_128[:, 0] += 8.0      # the template is for 112 px; a 128 px crop adds 8 px each side
 
-TARGET_FPS = 12           # below this, swap only every 2nd frame and re-use the last face
+# Async swap (adapted from Deep-Live-Cam's AsyncLiveSwapper, AGPL-3.0): the swap network
+# runs in its own thread; each frame pastes the NEWEST swapped face at the CURRENT head
+# position. The video runs at tracking speed; the face's expression is one model run behind.
+FIRST_RESULT_WAIT = 0.25  # s to wait for the very first swapped face (no flash of the real one)
+FACE_LOSS_GRACE = 0.5     # s: keep the last swapped face this long after the face is lost
+MAX_TARGET_JUMP = 2.0     # eye centre moved > 2 eye-distances in one frame -> treat as a new face
+MAX_TARGET_SCALE = 1.5    # eye distance changed by > 1.5x in one frame   -> treat as a new face
 CROP = 512                # working size of the aligned face crop when the enhancer is on
 FAST_CROP = 256           # without the enhancer: the face is only ~180 px on screen anyway,
                           # so a 256 crop looks the same and costs 4x fewer pixels
@@ -272,10 +279,10 @@ class HQSwapper:
         self.swapper = get_model(str(swap_model_path()), providers=coreml_mlprogram(self.providers))
         self._latent = None                  # reference identity, in the swap model's format
         self._kps_filter = OneEuro(min_cutoff=1.0, beta=0.05)   # steadier crop = less flicker
-        self._last_fake = None               # last 128x128 swapped crop (for skip frames)
-        self._frame_no = 0
-        self.swap_ms = 0.0                   # running average, shown as a hint in the UI
-        self.every_other = False
+        # The swap network in a background thread; job = aligned 128x128 crop of the live face.
+        self._net = LatestOnlyWorker(self._run_net, name="face-swap")
+        self._lost_at = None                 # when the face disappeared (for the grace period)
+        self._last_eyes = None               # (eye centre, eye distance) on the previous frame
 
     # -- the reference identity ----------------------------------------------------
     def set_source(self, image_bgr) -> bool:
@@ -287,14 +294,14 @@ class HQSwapper:
         face = max(faces, key=lambda f: (f.bbox[2] - f.bbox[0]) * (f.bbox[3] - f.bbox[1]))
         latent = face.normed_embedding.reshape(1, -1) @ self.swapper.emap   # model-specific mapping
         self._latent = (latent / np.linalg.norm(latent)).astype(np.float32)
-        self._last_fake = None
+        self._net.reset()                    # faces made with the previous identity: drop them
         self._prev_face = None
         return True
 
     def clear_source(self):
         """Forget the identity fingerprint (biometric data: memory only, dropped on request)."""
         self._latent = None
-        self._last_fake = None
+        self._net.reset()                    # swapped faces of the old visitor: drop them
         self._prev_face = None               # last swapped face crop: belongs to the old visitor
         self._colour_ema = None
         self._kps_offset = None
@@ -345,6 +352,35 @@ class HQSwapper:
         off = getattr(self, "_kps_offset", None)
         return mp if off is None else (mp + off * iod).astype(np.float32)
 
+    @property
+    def swap_ms(self) -> float:
+        """Average time of one swap-network run (shown as a hint in the UI)."""
+        return self._net.ms
+
+    def _run_net(self, crop128):
+        """Background thread: the swap network itself (128x128 crop in -> 128x128 face out)."""
+        latent = self._latent
+        if latent is None:
+            raise RuntimeError("no reference identity")     # worker drops the job
+        blob = cv2.dnn.blobFromImage(crop128, 1.0 / 255.0, (128, 128), (0, 0, 0), swapRB=True)
+        names = self.swapper.input_names
+        pred = self.swapper.session.run(self.swapper.output_names,
+                                        {names[0]: blob, names[1]: latent})[0]
+        return np.clip(255 * pred[0].transpose(1, 2, 0), 0, 255).astype(np.uint8)[:, :, ::-1]
+
+    def _is_new_target(self, kps) -> bool:
+        """Did the face jump so far / change size so much since last frame that it is
+        probably a different person? Then the last swapped face must not be pasted on them.
+        Adapted from Deep-Live-Cam (AsyncLiveSwapper._is_new_target)."""
+        centre = kps[:2].mean(axis=0)
+        dist = float(np.linalg.norm(kps[0] - kps[1]))
+        prev, self._last_eyes = self._last_eyes, (centre, dist)
+        if prev is None or prev[1] <= 0 or dist <= 0:
+            return False
+        scale = dist / prev[1]
+        return (float(np.linalg.norm(centre - prev[0])) > MAX_TARGET_JUMP * prev[1]
+                or not 1 / MAX_TARGET_SCALE <= scale <= MAX_TARGET_SCALE)
+
     def render(self, frame, mp_pts=None, strength=1.0, enhancer=None, enh_blend=0.8):
         """Swap the face in `frame`. Returns (output, swapped_this_frame: bool).
 
@@ -353,40 +389,38 @@ class HQSwapper:
         """
         if self._latent is None:
             return frame, False
-        t_start = time.perf_counter()
         kps = self._keypoints(frame, mp_pts)
+        now = time.monotonic()
         if kps is None:
+            # Face lost. Keep the last swapped face for a moment, so a face that is only
+            # missed for a frame or two comes back already swapped; after that, drop it.
+            self._last_eyes = None
+            if self._lost_at is None:
+                self._lost_at = now
+            elif now - self._lost_at > FACE_LOSS_GRACE:
+                self._net.reset()
             return frame, False
+        self._lost_at = None
+        if self._is_new_target(kps):
+            self._net.reset()
+            self._prev_face = None
         M128 = similarity_transform(kps, _TEMPLATE_128)       # frame -> inswapper's 128 crop
         use_enh = enhancer is not None and enh_blend > 0
         size = CROP if use_enh else FAST_CROP
         Mc = similarity_transform(kps, FFHQ_512 * (size / CROP))  # frame -> aligned face crop
-        self._frame_no += 1
-        reuse = self.every_other and self._last_fake is not None and self._frame_no % 2 == 0
-        if reuse:
-            fake = self._last_fake            # skip frame: re-use last face, lined up to NEW position
-        else:
-            crop = cv2.warpAffine(frame, M128, (128, 128), borderValue=0.0)
-            blob = cv2.dnn.blobFromImage(crop, 1.0 / 255.0, (128, 128), (0, 0, 0), swapRB=True)
-            names = self.swapper.input_names
-            pred = self.swapper.session.run(self.swapper.output_names,
-                                            {names[0]: blob, names[1]: self._latent})[0]
-            fake = np.clip(255 * pred[0].transpose(1, 2, 0), 0, 255).astype(np.uint8)[:, :, ::-1]
-            self._last_fake = fake
+        # Hand this frame's face to the swap thread and use the newest face it has finished.
+        # Because the 128 crop is always lined up the same way (eyes, nose, mouth at fixed
+        # spots), a face swapped one frame ago still fits the head where it is NOW.
+        self._net.submit(cv2.warpAffine(frame, M128, (128, 128), borderValue=0.0))
+        result = self._net.latest(wait=FIRST_RESULT_WAIT)
+        if result is None:                    # model still busy with its very first face
+            return frame, False
+        fake = result[1]
         face, live, mask = self._lift(frame, fake, M128, Mc, mp_pts, size)
         face = self._temporal_smooth(face)
         if use_enh:
             face = self._add_enhancer_detail(face, enhancer, enh_blend)
-        out = self._paste(frame, face, mask, Mc, strength)
-        if not reuse:
-            # Time the WHOLE frame (detect + swap + paste), averaged over recent frames.
-            # Adaptive: if a full swap frame is too slow for TARGET_FPS, swap only every
-            # 2nd frame; the frames in between re-use the last face, lined up to where the
-            # head is NOW, so motion stays smooth while expressions update ~half as often.
-            ms = (time.perf_counter() - t_start) * 1000
-            self.swap_ms = ms if self.swap_ms == 0 else 0.8 * self.swap_ms + 0.2 * ms
-            self.every_other = self.swap_ms > 1000.0 / TARGET_FPS
-        return out, not reuse
+        return self._paste(frame, face, mask, Mc, strength), True
 
     # -- step A: everything in one aligned 512 x 512 crop ------------------------------
     def _lift(self, frame, fake128, M128, M512, mp_pts, size=CROP):
@@ -620,7 +654,7 @@ class HQManager:
         return {"state": self.state, "reason": self.reason,
                 "providers": getattr(self.swapper, "providers", None),
                 "model": getattr(self.swapper, "model_name", None),
-                "every_other": bool(getattr(self.swapper, "every_other", False)),
+                "swap_ms": round(float(getattr(self.swapper, "swap_ms", 0.0) or 0.0)),
                 "enhancer": {"kind": self.enh_kind, "state": self.enh_state, "reason": self.enh_reason,
                              "model": getattr(getattr(enh, "enhancer", None), "name", None),
                              "ms": round(getattr(enh, "ms", 0.0))}}

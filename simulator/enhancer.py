@@ -27,12 +27,12 @@ never any image.
 """
 from __future__ import annotations
 
-import threading
-import time
 from pathlib import Path
 
 import cv2
 import numpy as np
+
+from .workers import LatestOnlyWorker
 
 MODELS = Path(__file__).resolve().parent.parent / "models"
 # Which files count as which enhancer (first file found wins). GFPGAN is the default:
@@ -115,70 +115,13 @@ class FaceEnhancer:
         return cv2.cvtColor(y.transpose(1, 2, 0).round().astype(np.uint8), cv2.COLOR_RGB2BGR)
 
 
-class AsyncEnhancer:
+class AsyncEnhancer(LatestOnlyWorker):
     """Background worker: always enhances the NEWEST submitted face, skipping stale ones.
 
-    submit() never waits; latest() returns the most recent (input, output) pair.
-    onnxruntime releases Python's lock while the network runs, so this really does run
-    in parallel with the video loop.
+    submit(crop) never waits; latest() returns (input_crop, output_crop, seq) or None.
+    See workers.py for how it works.
     """
 
     def __init__(self, enhancer: FaceEnhancer):
         self.enhancer = enhancer
-        self._cv = threading.Condition()
-        self._pending = None
-        self._result = None              # (input_crop, output_crop, seq)
-        self._seq = 0
-        self._gen = 0                    # bumped by reset(): results from before it are thrown away
-        self._stop = False
-        self.ms = 0.0                    # running average time per enhancement
-        self._thread = threading.Thread(target=self._run, daemon=True)
-        self._thread.start()
-
-    @property
-    def busy(self) -> bool:
-        with self._cv:
-            return self._pending is not None
-
-    def submit(self, crop: np.ndarray):
-        with self._cv:
-            self._pending = crop.copy()
-            self._cv.notify()
-
-    def latest(self):
-        with self._cv:
-            return self._result
-
-    def reset(self):
-        """Forget the last result (new reference identity / next visitor)."""
-        with self._cv:
-            self._pending = None
-            self._result = None
-            self._gen += 1
-
-    def close(self):
-        with self._cv:
-            self._stop = True
-            self._cv.notify()
-
-    def _run(self):
-        while True:
-            with self._cv:
-                while self._pending is None and not self._stop:
-                    self._cv.wait()
-                if self._stop:
-                    return
-                crop, self._pending = self._pending, None
-                gen = self._gen
-            t0 = time.perf_counter()
-            try:
-                out = self.enhancer.enhance(crop)
-            except Exception:            # never let a bad frame kill the worker
-                continue
-            ms = (time.perf_counter() - t0) * 1000
-            self.ms = ms if self.ms == 0 else 0.8 * self.ms + 0.2 * ms
-            with self._cv:
-                if gen != self._gen:         # reset() happened meanwhile: old visitor's face, drop it
-                    continue
-                self._seq += 1
-                self._result = (crop, out, self._seq)
+        super().__init__(enhancer.enhance, name="face-enhancer")

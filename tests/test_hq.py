@@ -32,7 +32,6 @@ class Stub:
 class FakeSwapper:
     """Stands in for HQSwapper: 'swaps' by inverting the image, and records what happened."""
     providers = ["CPUExecutionProvider"]
-    every_other = False
 
     def __init__(self):
         self.renders = 0
@@ -454,3 +453,84 @@ def test_swap_model_uses_coreml_mlprogram_when_available():
     assert H.coreml_mlprogram(["CPUExecutionProvider"]) == ["CPUExecutionProvider"]
     (name, opts), cpu = H.coreml_mlprogram(["CoreMLExecutionProvider", "CPUExecutionProvider"])
     assert name == "CoreMLExecutionProvider" and opts["ModelFormat"] == "MLProgram" and cpu == "CPUExecutionProvider"
+
+
+# ------------------------------------------------------------------ async swap (Deep-Live-Cam port, step 3)
+import threading
+from simulator.workers import LatestOnlyWorker
+
+
+def test_worker_works_on_newest_job_and_drops_stale_results():
+    gate = threading.Event()
+    seen = []
+    def slow(job):
+        gate.wait(2)
+        seen.append(job)
+        return job * 10
+    w = LatestOnlyWorker(slow)
+    w.submit(1); time.sleep(0.05)          # job 1 starts running
+    w.submit(2); w.submit(3)               # 2 is replaced by 3 before it ever starts
+    gate.set()
+    assert w.latest(wait=2) is not None
+    deadline = time.time() + 2
+    while (w.latest() or (0, 0))[1] != 30 and time.time() < deadline:
+        time.sleep(0.01)
+    assert w.latest()[1] == 30 and 2 not in seen
+    w.close()
+
+
+def test_worker_reset_discards_a_job_already_running():
+    gate = threading.Event()
+    w = LatestOnlyWorker(lambda j: (gate.wait(2), j)[1])
+    w.submit("old visitor"); time.sleep(0.05)
+    w.reset()                              # e.g. "Next visitor" pressed while the model runs
+    gate.set(); time.sleep(0.1)
+    assert w.latest() is None              # the old visitor's face never comes back
+    w.close()
+
+
+def test_worker_wait_returns_first_result_or_times_out():
+    w = LatestOnlyWorker(lambda j: j + 1)
+    assert w.latest(wait=0.05) is None     # nothing submitted: gives up after the timeout
+    w.submit(1)
+    assert w.latest(wait=1.0)[1] == 2
+    w.close()
+
+
+def _bare_swapper():
+    """An HQSwapper without models: just enough to test the per-frame bookkeeping."""
+    sw = H.HQSwapper.__new__(H.HQSwapper)
+    sw._latent = np.ones((1, 512), np.float32)
+    sw._net = LatestOnlyWorker(lambda j: j)
+    sw._lost_at = None
+    sw._last_eyes = None
+    sw._prev_face = None
+    return sw
+
+
+def test_new_target_detection():
+    sw = _bare_swapper()
+    kps = np.array([[100, 100], [140, 100], [120, 120], [105, 140], [135, 140]], np.float32)
+    assert not sw._is_new_target(kps)                  # first frame: nothing to compare with
+    assert not sw._is_new_target(kps + 10)             # normal head movement
+    assert sw._is_new_target(kps + 200)                # jumped 5 eye-distances: someone else
+    far = kps.copy(); far[1, 0] = 220                  # eye distance 40 -> 120 px
+    sw._last_eyes = None; sw._is_new_target(kps)
+    assert sw._is_new_target(far)
+
+
+def test_face_loss_keeps_result_briefly_then_forgets(monkeypatch):
+    sw = _bare_swapper()
+    sw._keypoints = lambda frame, mp=None: None        # face not found
+    sw._net.submit(np.zeros(3)); assert sw._net.latest(wait=1) is not None
+    clock = [100.0]
+    monkeypatch.setattr(H.time, "monotonic", lambda: clock[0])
+    f = sample_frame()
+    assert sw.render(f)[0] is f                        # lost: frame passes through untouched
+    clock[0] += 0.3
+    sw.render(f)
+    assert sw._net.latest() is not None                # within 0.5 s: still remembered
+    clock[0] += 0.3
+    sw.render(f)
+    assert sw._net.latest() is None                    # gone > 0.5 s: dropped
+    sw._net.close()
