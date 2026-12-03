@@ -20,6 +20,7 @@
   <div class="right">
     <span class="chip" id="serverChip" role="status">server&hellip;</span>
     <span class="chip off" id="consentChip" role="status">no consent</span>
+    <button class="ghost" id="storyBtn" aria-controls="story">Story Mode</button>
     <label class="switch"><input type="checkbox" id="boothMode"> Booth Mode</label>
   </div>
 </header>
@@ -69,49 +70,180 @@
     </div>
 
     <div class="layers">
-      <article class="layer" id="L-detection">
-        <header><span class="kicker">Layer 01</span><span class="state" id="S-detection" tabindex="0">waiting</span></header>
-        <h3>Detection<small>demo detector: sharpness, noise, flicker</small></h3>
+      <article class="layer" id="L-detection" data-k="detection">
+        <header><span class="kicker">Layer 01 &middot; weight 1</span>
+          <label class="switch"><input type="checkbox" class="layer-on" data-k="detection" checked> on</label></header>
+        <div class="title-row"><h3>Detection<small>demo detector: sharpness, noise, flicker</small></h3><span class="state" id="S-detection" tabindex="0">waiting</span></div>
         <div class="body">
           <div class="readout-row"><span class="value" id="V-detection">&ndash;</span><span class="tag demo">demo-measured</span></div>
-          <div class="meter"><b id="M-detection"></b></div>
+          <div class="meter"><b id="M-detection"></b><i id="T-detection"></i></div>
           <p class="reason" id="R-detection">Starts when the swap runs.</p>
+          <div class="defend setting">
+            <label class="slider"><span>Threshold</span><output class="mono" id="O-det">0.50</output>
+              <input type="range" id="detThr" min="0.05" max="0.95" step="0.01" value="0.5" aria-describedby="X-det"></label>
+            <p class="rates mono" id="X-det"><span>real frames flagged <b id="FP-det">&ndash;</b></span><span>fakes missed <b id="FN-det">&ndash;</b></span></p>
+          </div>
         </div>
         <p class="published" data-k="detection"></p>
       </article>
-      <article class="layer" id="L-watermark">
-        <header><span class="kicker">Layer 02</span><span class="state" id="S-watermark" tabindex="0">waiting</span></header>
-        <h3>Watermark<small>invisible DWT-DCT mark, 32 bits</small></h3>
+      <article class="layer" id="L-watermark" data-k="watermark">
+        <header><span class="kicker">Layer 02 &middot; weight 2</span>
+          <label class="switch"><input type="checkbox" class="layer-on" data-k="watermark" checked> on</label></header>
+        <div class="title-row"><h3>Watermark<small>invisible DWT-DCT mark, 32 bits</small></h3><span class="state" id="S-watermark" tabindex="0">waiting</span></div>
         <div class="body">
           <div class="readout-row"><span class="value" id="V-watermark">&ndash;</span><span class="tag demo">demo-measured</span></div>
-          <div class="meter"><b id="M-watermark"></b></div>
+          <div class="meter"><b id="M-watermark"></b><i style="left:80%"></i></div>
           <p class="reason" id="R-watermark">Every output frame carries the mark.</p>
+          <div class="defend setting">
+            <label class="slider"><span>Strength</span><output class="mono" id="O-wm">28</output>
+              <input type="range" id="wmStep" min="8" max="60" step="1" value="28" aria-describedby="X-wm"></label>
+            <p class="rates mono" id="X-wm"><span>image quality <b id="PSNR">&ndash;</b></span><span id="PSNRnote"></span></p>
+          </div>
         </div>
         <p class="published" data-k="watermark"></p>
       </article>
-      <article class="layer" id="L-hash">
-        <header><span class="kicker">Layer 03</span><span class="state" id="S-hash" tabindex="0">waiting</span></header>
-        <h3>Hash match<small>pHash + dHash vs. a blocklist</small></h3>
+      <article class="layer" id="L-hash" data-k="hash">
+        <header><span class="kicker">Layer 03 &middot; weight 1</span>
+          <label class="switch"><input type="checkbox" class="layer-on" data-k="hash" checked> on</label></header>
+        <div class="title-row"><h3>Hash match<small>pHash + dHash vs. a blocklist</small></h3><span class="state" id="S-hash" tabindex="0">waiting</span></div>
         <div class="body">
           <div class="readout-row"><span class="value" id="V-hash">&ndash;</span><span class="tag demo">demo-measured</span></div>
-          <div class="meter"><b id="M-hash"></b></div>
+          <div class="meter"><b id="M-hash"></b><i id="T-hash"></i></div>
           <p class="reason" id="R-hash">The clean fakes go on this session's blocklist.</p>
+          <div class="defend setting">
+            <label class="slider"><span>Match within</span><output class="mono" id="O-hash">10 bits</output>
+              <input type="range" id="hashThr" min="0" max="32" step="1" value="10" aria-describedby="X-hash"></label>
+            <p class="rates mono" id="X-hash"><span>innocent matched <b id="FP-hash">&ndash;</b></span><span>edited copies missed <b id="FN-hash">&ndash;</b></span></p>
+          </div>
         </div>
         <p class="published" data-k="hash"></p>
       </article>
-      <article class="layer" id="L-literacy">
-        <header><span class="kicker">Layer 04</span><span class="state" id="S-literacy" tabindex="0">untested</span></header>
-        <h3>Human literacy<small>you, judging frames from this session</small></h3>
+      <article class="layer" id="L-literacy" data-k="literacy">
+        <header><span class="kicker">Layer 04 &middot; weight 2</span>
+          <label class="switch"><input type="checkbox" class="layer-on" data-k="literacy" checked> on</label></header>
+        <div class="title-row"><h3>Human literacy<small>you, judging frames from this session</small></h3><span class="state" id="S-literacy" tabindex="0">untested</span></div>
         <div class="body">
           <div class="readout-row"><span class="value" id="V-literacy">&ndash;</span><span class="tag demo">demo-measured</span></div>
-          <div class="meter"><b id="M-literacy"></b></div>
-          <p class="reason" id="R-literacy">Take the real-or-fake test below.</p>
+          <div class="meter"><b id="M-literacy"></b><i style="left:50%"></i></div>
+          <p class="reason" id="R-literacy">Take the real-or-fake test below. Until then, people are counted at chance (50%).</p>
+          <div class="defend setting"><a class="jump" href="#literacy">Go to the test</a></div>
         </div>
         <p class="published" data-k="literacy"></p>
       </article>
     </div>
+
+    <!-- ------------------------------------------------ attacker -->
+    <div class="attackbar" id="attackbar">
+      <div class="budget">
+        <div class="readout-row"><span><span class="kicker">Attacker</span><h3>Attack budget</h3></span>
+          <output class="value mono" id="O-budget">0.00</output></div>
+        <input type="range" id="budget" min="0" max="1" step="0.05" value="0" aria-label="Attack budget, 0 is no attack, 1 is the strongest edit">
+        <div class="ticks mono" aria-hidden="true"><span>0 no edit</span><span>0.5</span><span>1 strongest</span></div>
+        <p class="caption" id="budgetText">Slide to apply the attacks below to the fake, all at once. Every layer is re-checked.</p>
+      </div>
+      <fieldset class="attacks setting">
+        <legend class="kicker">Attacks in the budget</legend>
+        <label class="pick"><input type="checkbox" data-a="jpeg" checked><span>JPEG quality</span></label>
+        <label class="pick"><input type="checkbox" data-a="resize" checked><span>Resize</span></label>
+        <label class="pick"><input type="checkbox" data-a="crop" checked><span>Crop</span></label>
+        <label class="pick"><input type="checkbox" data-a="blur"><span>Blur</span></label>
+        <label class="pick"><input type="checkbox" data-a="noise"><span>Noise</span></label>
+        <label class="pick"><input type="checkbox" data-a="gamma"><span>Gamma</span></label>
+        <label class="pick"><input type="checkbox" data-a="colour"><span>Colour shift</span></label>
+        <label class="pick"><input type="checkbox" data-a="lsb" checked><span>One-bit edit</span></label>
+        <label class="pick"><input type="checkbox" data-a="reencode"><span>Re-encode loop</span></label>
+      </fieldset>
+      <figure class="preview">
+        <img id="attackImg" alt="the attacked synthetic frame, still stamped SYNTHETIC">
+        <figcaption class="mono" id="attackWhat">no attack</figcaption>
+      </figure>
+    </div>
+
+    <!-- ------------------------------------------------ curves + verdict -->
+    <div class="analysis">
+      <div class="curves">
+        <div class="curves-head">
+          <div><span class="kicker">Attack budget vs. each layer</span><h3>Where each safeguard breaks <span class="tag demo">demo-measured</span></h3></div>
+          <div class="legend mono" id="legend"></div>
+        </div>
+        <div class="charts">
+          <figure class="chart" id="C-det"><figcaption><b>Detector score</b><span>flagged above the dashed threshold</span></figcaption><svg role="img" aria-label="detector score versus attack budget"></svg><p class="published small" data-k="detection"></p></figure>
+          <figure class="chart" id="C-wm"><figcaption><b>Watermark bits recovered</b><span>read back above the dashed line (90%)</span></figcaption><svg role="img" aria-label="watermark bit accuracy versus attack budget"></svg><p class="published small" data-k="watermark"></p></figure>
+          <figure class="chart" id="C-hash"><figcaption><b>Hash distance to blocklist</b><span>matched below the dashed threshold</span></figcaption><svg role="img" aria-label="hash distance versus attack budget"></svg><p class="published small" data-k="hash"></p></figure>
+          <figure class="chart" id="C-all"><figcaption><b>Combined catch rate</b><span>purple: the weighted stack; grey: the best single layer</span></figcaption><svg role="img" aria-label="combined catch rate versus attack budget"></svg><p class="caption small" id="allNote">A single layer &ldquo;fires&rdquo; by its own rule, but the stack needs 3 points to flag a frame.</p></figure>
+        </div>
+        <p class="caption" id="curveStatus">The curves appear after a few seconds of swapping.</p>
+      </div>
+
+      <aside class="verdict" aria-labelledby="verdictTitle">
+        <span class="kicker">Layer stack</span>
+        <h3 id="verdictTitle">Combined verdict</h3>
+        <p class="caption">Points: detector 1, watermark 2, hash 1, human 2. Flagged at 3 or more.</p>
+        <ol class="stack" id="stack">
+          <li class="policy"><span>Policy</span><em>amend Bill C-34 &middot; shared hash database &middot; ban nudify apps</em></li>
+          <li data-k="literacy"><span>Human literacy</span><em class="mono">&times;2</em><b class="mono" id="P-literacy">&ndash;</b></li>
+          <li data-k="detection"><span>Detection</span><em class="mono">&times;1</em><b class="mono" id="P-detection">&ndash;</b></li>
+          <li data-k="watermark"><span>Watermark</span><em class="mono">&times;2</em><b class="mono" id="P-watermark">&ndash;</b></li>
+          <li data-k="hash"><span>Hash match</span><em class="mono">&times;1</em><b class="mono" id="P-hash">&ndash;</b></li>
+        </ol>
+        <div class="total"><span class="kicker">Points</span><output class="value mono" id="total">&ndash;</output><span class="mono">/ 3 needed</span></div>
+        <p class="verdict-line" id="verdict" role="status" aria-live="polite">Waiting for the fake.</p>
+        <p class="caption" id="verdictRate"></p>
+        <div class="policy-asks" id="policy">
+          <span class="kicker">What actually protects us</span>
+          <ol>
+            <li><b>Amend Bill C-34</b> (Safe Social Media Act) to cover synthetic intimate images and impersonation.</li>
+            <li><b>One independent, shared hash database</b>, so a fake blocked on one platform is blocked on all.</li>
+            <li><b>Prohibit &ldquo;nudify&rdquo; applications</b>: stop the fakes at the source.</li>
+          </ol>
+        </div>
+      </aside>
+    </div>
+
+    <!-- ------------------------------------------------ human literacy mini-game -->
+    <div class="literacy" id="literacy">
+      <div class="section-head">
+        <div><span class="kicker">Layer 04 &middot; human literacy</span><h2>Real or fake?</h2></div>
+        <p class="caption">Six face crops from <b>this session only</b> (kept in memory, forgotten on Stop). Some are your real
+          camera, some are the synthetic swap. Pick one, and say how sure you are.</p>
+      </div>
+      <div class="game">
+        <div>
+          <div class="row"><button class="primary" id="startQuiz" disabled>Start the test</button>
+            <button id="submitQuiz" hidden>Reveal</button></div>
+          <div class="quiz" id="quiz"></div>
+          <div class="gap" id="gap" hidden>
+            <div><span class="kicker">You were right</span><output class="value mono" id="G-acc">&ndash;</output></div>
+            <div><span class="kicker">You felt sure</span><output class="value mono" id="G-conf">&ndash;</output></div>
+            <div><span class="kicker">Overconfidence gap</span><output class="value mono" id="G-gap">&ndash;</output></div>
+            <span class="tag demo">demo-measured</span>
+          </div>
+        </div>
+        <aside class="lookfor">
+          <span class="kicker">What to look for</span>
+          <ol>
+            <li><b>The face edge.</b> Hairline, jaw and ears: a soft seam or a colour step where the face is pasted.</li>
+            <li><b>Skin texture.</b> Too smooth or too sharp compared with the neck and hands.</li>
+            <li><b>Light.</b> Shadows on the face that do not match the room.</li>
+            <li><b>Inside the mouth.</b> Teeth and tongue blurred, or lips that slide.</li>
+            <li><b>Head turns.</b> Fakes fade or warp in profile and when a hand passes the face.</li>
+            <li><b>Over time.</b> Flicker, shimmer, or a face that lags behind the head.</li>
+          </ol>
+          <p class="published"><cite>Huang &amp; Hu (2025)</cite> technique-specific training like this list improved accuracy, but the gain faded after about one week.</p>
+        </aside>
+      </div>
+    </div>
   </section>
 </main>
+
+<!-- ============================================================ Story Mode (guided, 4 steps) -->
+<div class="story" id="story" role="dialog" aria-labelledby="storyTitle" hidden>
+  <ol class="steps" id="storySteps" aria-hidden="true"><li>1</li><li>2</li><li>3</li><li>4</li></ol>
+  <div class="story-text"><span class="kicker" id="storyKicker">Step 1 of 4</span>
+    <h3 id="storyTitle"></h3><p id="storyBody"></p></div>
+  <div class="story-nav"><button class="ghost" id="storyBack">Back</button>
+    <button class="primary" id="storyNext">Next</button><button class="ghost" id="storyExit" aria-label="Exit Story Mode">Exit</button></div>
+</div>
 
 <footer>
   <span>Victoria Yefymenko &middot; University of Waterloo &middot; ENGL 119-003 &middot; Dr. Jessica Van De Kemp</span>

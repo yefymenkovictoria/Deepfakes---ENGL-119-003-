@@ -79,7 +79,8 @@ class DemoDetector(Safeguard):
     name = "detection"
     THRESHOLD = 0.5
 
-    def __init__(self):
+    def __init__(self, threshold=THRESHOLD):
+        self.threshold = threshold                  # the Lab's defender slider moves this
         self.n = 0
         self.mean = np.zeros(3)
         self.var = np.full(3, 0.04)                 # sensible prior until calibrated
@@ -120,14 +121,18 @@ class DemoDetector(Safeguard):
         self.mean = self.mean + a * d
         self.var = (1 - a) * self.var + a * d * d if self.n > 1 else self.var
 
-    def inspect(self, original, fake, box=None, prev=None, **context) -> dict:
-        box = box or face_box(None, fake.shape)
-        f = self.features(fake, box, prev)
+    def score(self, img, box=None, prev=None) -> float:
+        """How unusual this frame looks compared with the real frames seen so far (0..1)."""
+        box = box or face_box(None, img.shape)
+        f = self.features(img, box, prev)
         use = [0, 1, 2] if prev is not None else [0, 1]
         z = (f[use] - self.mean[use]) / np.sqrt(self.var[use] + 1e-4)
         d = float(np.sqrt(np.mean(z ** 2)) * np.sqrt(len(use) / 2))
-        score = float(1 / (1 + np.exp(-(d - 2.0))))
-        works = score >= self.THRESHOLD
+        return float(1 / (1 + np.exp(-(d - 2.0))))
+
+    def inspect(self, original, fake, box=None, prev=None, **context) -> dict:
+        score = self.score(fake, box, prev)
+        works = score >= self.threshold
         return {"score": round(score, 3), "works": works,
                 "detail": f"likely synthetic {100 * score:.0f}% ({'flagged' if works else 'not flagged'})"}
 
@@ -178,12 +183,18 @@ class Watermark(Safeguard):
     COEFFS = ((2, 3), (3, 2))         # mid-frequency: survives JPEG better than fine detail
     RECOVERED_AT = 0.9                # >= 90 % of the 32 bits right counts as "recovered"
 
+    STEPS = (8.0, 60.0)               # the Lab's strength slider runs between these
+
+    def __init__(self, step=STEP):
+        self.step = float(step)
+
     def _blocks(self, ll):
         h, w = (ll.shape[0] // 8) * 8, (ll.shape[1] // 8) * 8
         B = ll[:h, :w].reshape(h // 8, 8, w // 8, 8).transpose(0, 2, 1, 3).reshape(-1, 8, 8)
         return B, h, w
 
-    def embed(self, img):
+    def embed(self, img, step=None):
+        step = float(step or self.step)
         ycc = cv2.cvtColor(img, cv2.COLOR_BGR2YCrCb).astype(np.float32)
         y = ycc[..., 0]
         H, W = (y.shape[0] // 2) * 2, (y.shape[1] // 2) * 2
@@ -191,19 +202,20 @@ class Watermark(Safeguard):
         B, h, w = self._blocks(ll)
         C = _D @ B @ _D.T
         bits = PAYLOAD[np.arange(len(C)) % len(PAYLOAD)]
-        offset = np.where(bits == 1, self.STEP / 2, 0.0)
+        offset = np.where(bits == 1, step / 2, 0.0)
         for (i, j) in self.COEFFS:
             c = C[:, i, j]
-            C[:, i, j] = np.round((c - offset) / self.STEP) * self.STEP + offset
+            C[:, i, j] = np.round((c - offset) / step) * step + offset
         B2 = _D.T @ C @ _D
         ll[:h, :w] = B2.reshape(h // 8, w // 8, 8, 8).transpose(0, 2, 1, 3).reshape(h, w)
         y[:H, :W] = _ihaar(ll, lh, hl, hh)
         ycc[..., 0] = y
         return cv2.cvtColor(np.clip(np.round(ycc), 0, 255).astype(np.uint8), cv2.COLOR_YCrCb2BGR)
 
-    def read(self, img, expected_shape=None):
+    def read(self, img, expected_shape=None, step=None):
         """Recovered 32 bits and the bit accuracy. A resized image is first scaled back to
         the size the mark was embedded at (an extractor would know the standard size)."""
+        step = float(step or self.step)
         if expected_shape is not None and img.shape[:2] != tuple(expected_shape[:2]):
             img = cv2.resize(img, (expected_shape[1], expected_shape[0]), interpolation=cv2.INTER_LINEAR)
         y = cv2.cvtColor(img, cv2.COLOR_BGR2YCrCb).astype(np.float32)[..., 0]
@@ -215,17 +227,24 @@ class Watermark(Safeguard):
         C = _D @ B @ _D.T
         votes = np.zeros(len(PAYLOAD))
         for (i, j) in self.COEFFS:
-            r = np.mod(C[:, i, j], self.STEP)                     # position within one grid step
-            is_one = np.abs(r - self.STEP / 2) < self.STEP / 4     # nearer the half-step = bit 1
+            r = np.mod(C[:, i, j], step)                          # position within one grid step
+            is_one = np.abs(r - step / 2) < step / 4               # nearer the half-step = bit 1
             np.add.at(votes, np.arange(len(C)) % len(PAYLOAD), np.where(is_one, 1, -1))
         bits = (votes > 0).astype(np.uint8)
         return bits, float((bits == PAYLOAD).mean())
 
-    def inspect(self, original, fake, expected_shape=None, **context) -> dict:
-        bits, acc = self.read(fake, expected_shape)
+    def inspect(self, original, fake, expected_shape=None, step=None, **context) -> dict:
+        bits, acc = self.read(fake, expected_shape, step)
         works = acc >= self.RECOVERED_AT
         return {"score": round(acc, 3), "works": works,
                 "detail": f"bit accuracy {100 * acc:.0f}% ({'recovered' if works else 'lost'})"}
+
+
+def psnr(a, b) -> float:
+    """Peak signal-to-noise ratio in dB: how much an image changed (higher = less visible).
+    Above ~40 dB a change is generally invisible; below ~30 dB it starts to show."""
+    mse = float(np.mean((a.astype(np.float32) - b.astype(np.float32)) ** 2))
+    return 99.0 if mse < 1e-10 else float(10 * np.log10(255.0 ** 2 / mse))
 
 
 # ================================================================== c. perceptual hash

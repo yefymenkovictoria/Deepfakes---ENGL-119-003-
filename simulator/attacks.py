@@ -118,6 +118,29 @@ def apply(img, box, settings: dict):
     return img, box
 
 
+# The Lab's single "attack budget" slider (0 = no attack, 1 = the strongest edit here).
+# Each attack's strength grows with the budget; all of them stay ordinary, everyday edits.
+BUDGET = {
+    "jpeg": lambda b: 95 - 80 * b,          # quality 95 -> 15
+    "resize": lambda b: 1 - 0.7 * b,        # 100 % -> 30 % and back
+    "crop": lambda b: 0.15 * b,             # 0 -> 15 % off each edge
+    "blur": lambda b: 2.5 * b,              # sigma 0 -> 2.5 px
+    "noise": lambda b: 15 * b,              # 0 -> 15 brightness levels
+    "gamma": lambda b: 1 + 0.5 * b,         # 1.0 -> 1.5
+    "colour": lambda b: 20 * b,             # 0 -> 20 levels of colour cast
+    "lsb": lambda b: 1,                     # on/off: it is always at most 1/255
+    "reencode": lambda b: round(1 + 9 * b), # 1 -> 10 re-saves
+}
+
+
+def budget_settings(budget: float, enabled) -> dict:
+    """{attack: strength} for the chosen attacks at this budget (0..1). Budget 0 = no attack."""
+    b = float(np.clip(budget, 0.0, 1.0))
+    if b <= 0:
+        return {}
+    return {n: BUDGET[n](b) for n in ORDER if n in set(enabled or ())}
+
+
 def describe(settings: dict) -> str:
     names = [LABELS[n] for n in ORDER if n in settings and settings[n] not in (None, False)]
     return ", ".join(names) if names else "no attack"

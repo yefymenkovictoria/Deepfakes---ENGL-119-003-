@@ -25,7 +25,7 @@ from .engine import DeepfakeEngine, Params, Reference, edit_landmarks
 from .hq_swap import HQManager
 from .debug_view import draw_debug
 from .lab import Lab
-from .safeguards import PUBLISHED, PerceptualHash
+from .safeguards import PUBLISHED
 from .headpose import estimate_pose
 from .landmarks import FaceTracker, ModelMissing, MODEL_PATH, ensure_model
 
@@ -249,7 +249,7 @@ def frame():
         ms = (time.perf_counter() - t0) * 1000
     ok, buf = cv2.imencode(".jpg", sent, [cv2.IMWRITE_JPEG_QUALITY, 88])
     is_fake = prm.mode == "swap" and _engine.reference is not None and pts is not None
-    _lab.on_frame(img, buf.tobytes(), pts, is_fake)          # live safeguard checks, 1 in 5 frames
+    _lab.on_frame(img, buf.tobytes(), pts, is_fake, _quality(request.args))   # live checks, 1 in 5 frames
     resp = Response(buf.tobytes(), mimetype="image/jpeg")
     resp.headers["X-Face"] = "1" if pts is not None else "0"
     resp.headers["X-Process-Ms"] = f"{ms:.0f}"
@@ -277,11 +277,27 @@ def _json_settings(raw) -> dict:
     return out
 
 
-def _threshold(body) -> int:
+def _quality(args) -> str:
+    """The fake's quality from the page: crude / standard / high (anything else = high)."""
+    q = args.get("quality", "high")
+    return q if q in ("crude", "standard", "high") else "high"
+
+
+def _enabled(raw) -> list:
+    """Attack names for the budget slider: only known ones."""
+    from .attacks import FUNCS
+    return [n for n in (raw if isinstance(raw, list) else []) if isinstance(n, str) and n in FUNCS]
+
+
+def _threshold(body):
+    """Hash threshold from the request, or None to use the Lab's current setting."""
+    if "threshold" not in (body or {}):
+        return None
     try:
-        return int(min(max(float((body or {}).get("threshold", PerceptualHash.DEFAULT_THRESHOLD)), 0), 32))
+        v = float(body["threshold"])
     except (TypeError, ValueError):
-        return PerceptualHash.DEFAULT_THRESHOLD
+        return None
+    return None if v != v else int(min(max(v, 0), 32))
 
 
 @app.get("/api/lab/published")
@@ -302,7 +318,16 @@ def lab_attack():
     if not _consented():
         return jsonify(error="consent required"), 403
     body = request.get_json(silent=True) or {}
-    r = _lab.attack(_json_settings(body.get("settings")), _threshold(body))
+    if "budget" in body:                           # the Lab's attack-budget slider
+        from .attacks import budget_settings
+        try:
+            b = float(body["budget"])
+        except (TypeError, ValueError):
+            b = 0.0
+        settings = budget_settings(0.0 if b != b else b, _enabled(body.get("enabled")))
+    else:                                          # explicit strengths per attack
+        settings = _json_settings(body.get("settings"))
+    r = _lab.attack(settings, _threshold(body))
     return jsonify(r), (409 if "error" in r else 200)
 
 
@@ -312,6 +337,23 @@ def lab_grid():
         return jsonify(error="consent required"), 403
     body = request.get_json(silent=True) or {}
     r = _lab.grid(_threshold(body), _json_settings(body.get("settings")))
+    return jsonify(r), (409 if "error" in r else 200)
+
+
+@app.post("/api/lab/config")
+def lab_config():
+    """Defender sliders: detector threshold, hash threshold, watermark strength."""
+    if not _consented():
+        return jsonify(error="consent required"), 403
+    return jsonify(_lab.set_config(request.get_json(silent=True) or {}))
+
+
+@app.post("/api/lab/curve")
+def lab_curve():
+    """Demo-measured detector score, watermark recovery and hash distance vs attack budget."""
+    if not _consented():
+        return jsonify(error="consent required"), 403
+    r = _lab.curve(_enabled((request.get_json(silent=True) or {}).get("enabled")))
     return jsonify(r), (409 if "error" in r else 200)
 
 

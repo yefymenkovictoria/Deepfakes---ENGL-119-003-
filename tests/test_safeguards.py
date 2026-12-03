@@ -194,3 +194,85 @@ def test_lab_endpoints_need_consent_and_session_end_resets():
     assert c.post("/api/lab/grid", json={"threshold": 10}, headers=h).status_code == 200
     c.post("/api/session/end", headers=h)
     assert A._lab.last is None and not A._lab.live
+
+
+# ------------------------------------------------------------------ Stage 2: the interactive lab
+from simulator.safeguards import psnr                                    # noqa: E402
+
+
+def test_budget_zero_is_no_attack_and_strength_grows_with_budget():
+    assert attacks.budget_settings(0, attacks.ORDER) == {}
+    lo, hi = attacks.budget_settings(0.2, ["jpeg", "crop"]), attacks.budget_settings(0.9, ["jpeg", "crop"])
+    assert set(lo) == {"jpeg", "crop"}
+    assert hi["jpeg"] < lo["jpeg"] and hi["crop"] > lo["crop"]          # lower quality, bigger crop
+    assert attacks.budget_settings(5, ["evil"]) == {}                   # unknown names ignored, budget clamped
+
+
+def test_watermark_strength_trades_quality_for_robustness():
+    img = _frame()
+    weak, strong = Watermark(8), Watermark(60)
+    mw, ms = weak.embed(img), strong.embed(img)
+    assert psnr(img, mw) > psnr(img, ms) > 40                           # stronger = more change, still invisible
+    assert strong.read(attacks.jpeg(ms, BOX, 40)[0])[1] >= 0.9           # strong survives JPEG 40 ...
+    assert weak.read(attacks.jpeg(mw, BOX, 40)[0])[1] < 0.9              # ... weak does not
+    assert psnr(img, img) == 99.0
+
+
+def test_lab_config_is_clamped_and_applied():
+    lab = Lab()
+    c = lab.set_config({"det_threshold": 7, "hash_threshold": -3, "wm_step": "abc", "evil": 1})
+    assert c == {"det_threshold": 0.95, "hash_threshold": 0, "wm_step": 28.0}
+    assert lab.detector.threshold == 0.95
+    lab.set_config({"wm_step": 45})
+    assert lab.watermark.step == 45.0
+    lab.reset()
+    assert lab.config["wm_step"] == Watermark.STEP                       # a new visitor starts from defaults
+
+
+def test_pools_and_curve_from_live_frames():
+    lab = Lab()
+    _fill(lab)
+    st = lab.live_status()
+    for k in ("det_real", "det_fake", "hash_real", "hash_innocent", "hash_edited"):
+        assert len(st["pools"][k]) > 0
+    assert st["psnr"] and st["psnr"] > 40
+    c = lab.curve(["crop", "jpeg"])
+    assert [r["budget"] for r in c["rows"]] == [round(0.1 * i, 1) for i in range(11)]
+    first, last = c["rows"][0], c["rows"][-1]
+    assert min(first["wm"]) >= 0.9 and max(first["hash"]) == 0          # budget 0 = the clean fake: caught
+    assert max(last["wm"]) < 0.9 and min(last["hash"]) > 10             # strongest crop + JPEG: lost
+    assert "error" in Lab().curve(["jpeg"])                              # no frames yet
+
+
+def test_quality_change_clears_old_scores():
+    lab = Lab()
+    _fill(lab)
+    assert lab.quality == "high" and lab.pairs
+    pts = tutte_mesh((320, 240), (80, 100))
+    orig = _frame()
+    for _ in range(5):
+        lab.on_frame(orig, cv2.imencode(".jpg", lab.mark(orig))[1].tobytes(), pts, True, "crude")
+    assert lab.quality == "crude" and len(lab.pairs) == 1
+
+
+def test_lab_config_curve_and_budget_endpoints():
+    A._tracker = Stub()
+    A._engine.set_reference(None)
+    c = A.app.test_client()
+    assert c.post("/api/lab/config", json={}).status_code == 403
+    assert c.post("/api/lab/curve", json={}).status_code == 403
+    h = {"X-Consent-Token": c.post("/api/consent", json=CONSENT).get_json()["token"]}
+    assert c.post("/api/lab/curve", json={"enabled": ["jpeg"]}, headers=h).status_code == 409   # no frames yet
+    c.post("/api/reference", data=_jpg(), headers=h)
+    for _ in range(10):
+        c.post("/api/frame?mode=swap&backend=fast&quality=crude", data=_jpg(), headers=h)
+    r = c.post("/api/lab/config", json={"hash_threshold": 99}, headers=h).get_json()
+    assert r["hash_threshold"] == 32
+    cv = c.post("/api/lab/curve", json={"enabled": ["jpeg", "evil"]}, headers=h).get_json()
+    assert cv["quality"] == "crude" and cv["enabled"] == ["jpeg"] and len(cv["rows"]) == 11
+    at = c.post("/api/lab/attack", json={"budget": 0.5, "enabled": ["crop"]}, headers=h).get_json()
+    assert at["attack"] == "small crop"
+    at0 = c.post("/api/lab/attack", json={"budget": "nan", "enabled": ["crop"]}, headers=h).get_json()
+    assert at0["attack"] == "no attack"
+    c.post("/api/session/end", headers=h)
+    assert A._lab.config["hash_threshold"] == 10
