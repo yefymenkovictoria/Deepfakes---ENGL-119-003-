@@ -288,10 +288,11 @@ def test_enhancer_detail_only_where_face_unchanged():
         def latest(self): return (inp, enhanced, 1)
     now = face.copy()
     now[:, 300:] = 200                                             # right side changed (mouth moved)
-    out = H.HQSwapper._add_enhancer_detail(None, now, Latest(), 1.0)
+    sw = H.HQSwapper.__new__(H.HQSwapper)
+    out = sw._add_enhancer_detail(now, Latest(), 1.0)
     assert abs(int(out[256, 100, 0]) - 140) <= 1                   # unchanged area: full detail
     assert abs(int(out[256, 450, 0]) - 200) <= 1                   # changed area: no ghost detail
-    half = H.HQSwapper._add_enhancer_detail(None, face, Latest(), 0.5)
+    half = sw._add_enhancer_detail(face, Latest(), 0.5)
     assert abs(int(half[256, 100, 0]) - 130) <= 1                  # blend slider scales it
 
 
@@ -395,3 +396,24 @@ def test_temporal_smoothing_reduces_flicker_but_not_motion():
     assert np.std(np.diff(np.array(outs[5:]), axis=0)) < 0.8 * 4 * np.sqrt(2)          # less frame-to-frame change
     moved = np.full((64, 64, 3), 220, np.uint8)                                          # big real change
     assert np.abs(sw._temporal_smooth(moved).astype(int) - 220).mean() < 3               # passes straight through
+
+
+# ------------------------------------------------------------------ performance (step 5)
+def test_small_crop_masks_scale_with_size():
+    assert H.forehead_fade(256).shape == (256, 256) and H.forehead_fade(256)[150, 128] == 1.0
+    assert H.default_face_mask_512(256).shape == (256, 256)
+    I = np.array([[0.5, 0, 0], [0, 0.5, 0]], np.float32)                 # 512 frame -> 256 crop
+    m = H.mouth_mask_512(_mouth_pts(25), I, 256)
+    assert m.shape == (256, 256) and m[175, 128] > 0.9
+
+
+def test_enhancer_is_throttled():
+    sw = H.HQSwapper.__new__(H.HQSwapper)
+    class Count:
+        n = 0
+        def submit(self, c): Count.n += 1
+        def latest(self): return None
+    face = np.zeros((512, 512, 3), np.uint8)
+    for _ in range(10):
+        sw._add_enhancer_detail(face, Count(), 1.0)                       # 10 quick frames
+    assert Count.n == 1                                                    # only one enhancer job

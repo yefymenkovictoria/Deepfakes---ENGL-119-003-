@@ -34,6 +34,7 @@ with the reference photo (Remove reference / Next visitor).
 """
 from __future__ import annotations
 
+import functools
 import threading
 import time
 from pathlib import Path
@@ -63,7 +64,13 @@ _TEMPLATE_128 = np.array([[38.2946, 51.6963], [73.5318, 51.5014], [56.0252, 71.7
 _TEMPLATE_128[:, 0] += 8.0      # the template is for 112 px; a 128 px crop adds 8 px each side
 
 TARGET_FPS = 12           # below this, swap only every 2nd frame and re-use the last face
-CROP = 512                # working size of the aligned face crop (what the enhancer needs)
+CROP = 512                # working size of the aligned face crop when the enhancer is on
+FAST_CROP = 256           # without the enhancer: the face is only ~180 px on screen anyway,
+                          # so a 256 crop looks the same and costs 4x fewer pixels
+DETECT_EVERY = 5          # with MediaPipe tracking, InsightFace's detector only refines the
+                          # alignment slowly (see _fuse_keypoints), so every 5th frame is enough
+ENHANCE_MIN_INTERVAL = 0.33   # seconds between enhancer runs (~3 per second): leaves the GPU
+                              # free part of the time for the swap network itself
 
 # Enhancer detail is only re-used where the face looks the same as when the enhancer saw
 # it. Brightness change (0-255) at which re-use fades to zero:
@@ -78,26 +85,28 @@ def _to3x3(M):
     return np.vstack([M, [0.0, 0.0, 1.0]])
 
 
-def _forehead_fade():
-    """Vertical ramp in the 512 crop: 0 near the hairline, 1 from the brows down.
+@functools.lru_cache(maxsize=4)
+def forehead_fade(size=CROP):
+    """Vertical ramp in the face crop: 0 near the hairline, 1 from the brows down.
 
     The hairline is where a pasted face looks most fake (skin meets someone else's hair).
     Fading the swap out over the upper forehead lets the real forehead and hair take over.
     """
-    y = np.arange(CROP, dtype=np.float32)
-    t = np.clip((y - 95.0) / (165.0 - 95.0), 0, 1)
+    k = size / CROP                                              # positions below are for 512 px
+    y = np.arange(size, dtype=np.float32)
+    t = np.clip((y - 95.0 * k) / (70.0 * k), 0, 1)
     ramp = t * t * (3 - 2 * t)                                   # smoothstep
-    return np.repeat(ramp[:, None], CROP, axis=1)
+    return np.repeat(ramp[:, None], size, axis=1)
 
 
-FOREHEAD_FADE = _forehead_fade()
+FOREHEAD_FADE = forehead_fade(CROP)
 
 
 # Inner edge of the lips (MediaPipe numbering), going round the mouth opening.
 INNER_LIPS = [78, 95, 88, 178, 87, 14, 317, 402, 318, 324, 308, 415, 310, 311, 312, 13, 82, 81, 80, 191]
 
 
-def mouth_mask_512(mp_pts, M512):
+def mouth_mask_512(mp_pts, M512, size=CROP):
     """Soft mask of the OPEN mouth (teeth, tongue) in the 512 crop; all zero when closed.
 
     inswapper draws the inside of the mouth at only 128 px, so teeth smear when people talk.
@@ -110,11 +119,13 @@ def mouth_mask_512(mp_pts, M512):
     area = abs(cv2.contourArea(lips))
     openness = area / (width * width)                                  # 0 closed ... ~0.4 wide open
     weight = float(np.clip((openness - 0.02) / 0.05, 0, 1))
-    m = np.zeros((CROP, CROP), np.uint8)
+    k = size / CROP
+    m = np.zeros((size, size), np.uint8)
     if weight > 0:
         cv2.fillPoly(m, [np.round(lips).astype(np.int32)], 255)
-        m = cv2.erode(m, np.ones((5, 5), np.uint8))
-        m = cv2.GaussianBlur(m, (0, 0), 2.5)
+        e = max(3, int(5 * k) | 1)
+        m = cv2.erode(m, np.ones((e, e), np.uint8))
+        m = cv2.GaussianBlur(m, (0, 0), max(1.0, 2.5 * k))
     return (m.astype(np.float32) / 255.0) * weight
 
 
@@ -144,11 +155,12 @@ def pyramid_blend(base, top, alpha, levels=4):
     return out
 
 
-def default_face_mask_512():
-    """Soft face-shaped ellipse in the 512 crop, used when MediaPipe has no landmarks."""
-    m = np.zeros((CROP, CROP), np.uint8)
-    cv2.ellipse(m, (256, 290), (150, 195), 0, 0, 360, 255, -1)
-    return cv2.GaussianBlur(m, (0, 0), 12)
+def default_face_mask_512(size=CROP):
+    """Soft face-shaped ellipse in the face crop, used when MediaPipe has no landmarks."""
+    k = size / CROP
+    m = np.zeros((size, size), np.uint8)
+    cv2.ellipse(m, (int(256 * k), int(290 * k)), (int(150 * k), int(195 * k)), 0, 0, 360, 255, -1)
+    return cv2.GaussianBlur(m, (0, 0), 12 * k)
 
 
 class HQUnavailable(RuntimeError):
@@ -266,8 +278,11 @@ class HQSwapper:
         is tracking the face, take the same 5 points from MediaPipe's 468 landmarks so the
         swap does not flicker back to the real face.
         """
-        bboxes, kpss = self.analysis.det_model.detect(frame, max_num=1)
-        det = kpss[0].astype(np.float32) if bboxes.shape[0] and kpss is not None else None
+        det = None
+        self._kp_calls = getattr(self, "_kp_calls", 0) + 1
+        if mp_pts is None or self._kp_calls % DETECT_EVERY == 1:
+            bboxes, kpss = self.analysis.det_model.detect(frame, max_num=1)
+            det = kpss[0].astype(np.float32) if bboxes.shape[0] and kpss is not None else None
         if mp_pts is not None:
             kps = self._fuse_keypoints(det, mediapipe_keypoints(mp_pts))
         elif det is not None:
@@ -309,7 +324,9 @@ class HQSwapper:
         if kps is None:
             return frame, False
         M128 = similarity_transform(kps, _TEMPLATE_128)       # frame -> inswapper's 128 crop
-        M512 = similarity_transform(kps, FFHQ_512)            # frame -> enhancer's 512 crop
+        use_enh = enhancer is not None and enh_blend > 0
+        size = CROP if use_enh else FAST_CROP
+        Mc = similarity_transform(kps, FFHQ_512 * (size / CROP))  # frame -> aligned face crop
         self._frame_no += 1
         reuse = self.every_other and self._last_fake is not None and self._frame_no % 2 == 0
         if reuse:
@@ -322,11 +339,11 @@ class HQSwapper:
                                             {names[0]: blob, names[1]: self._latent})[0]
             fake = np.clip(255 * pred[0].transpose(1, 2, 0), 0, 255).astype(np.uint8)[:, :, ::-1]
             self._last_fake = fake
-        face, live, mask = self._lift(frame, fake, M128, M512, mp_pts)
+        face, live, mask = self._lift(frame, fake, M128, Mc, mp_pts, size)
         face = self._temporal_smooth(face)
-        if enhancer is not None and enh_blend > 0:
+        if use_enh:
             face = self._add_enhancer_detail(face, enhancer, enh_blend)
-        out = self._paste(frame, face, mask, M512, strength)
+        out = self._paste(frame, face, mask, Mc, strength)
         if not reuse:
             # Time the WHOLE frame (detect + swap + paste), averaged over recent frames.
             # Adaptive: if a full swap frame is too slow for TARGET_FPS, swap only every
@@ -338,33 +355,36 @@ class HQSwapper:
         return out, not reuse
 
     # -- step A: everything in one aligned 512 x 512 crop ------------------------------
-    def _lift(self, frame, fake128, M128, M512, mp_pts):
-        """Return (swapped face, live face, face mask), all in the aligned 512 crop.
+    def _lift(self, frame, fake128, M128, M512, mp_pts, size=CROP):
+        """Return (swapped face, live face, face mask), all in the aligned face crop.
 
         The 128 px swap result is scaled up into the 512 crop (A = 512-crop <- frame <-
         128-crop). Outside the area the swap covers, the crop shows the live frame.
         """
+        k = size / CROP                       # kernel sizes below are tuned for 512 px
         A = (_to3x3(M512) @ np.linalg.inv(_to3x3(M128)))[:2].astype(np.float32)
-        live = cv2.warpAffine(frame, M512, (CROP, CROP), flags=cv2.INTER_LINEAR,
+        live = cv2.warpAffine(frame, M512, (size, size), flags=cv2.INTER_LINEAR,
                               borderMode=cv2.BORDER_REPLICATE)
-        up = cv2.warpAffine(fake128, A, (CROP, CROP), flags=cv2.INTER_CUBIC,
+        up = cv2.warpAffine(fake128, A, (size, size), flags=cv2.INTER_CUBIC,
                             borderMode=cv2.BORDER_REPLICATE)
-        cover = cv2.warpAffine(np.full((128, 128), 255, np.uint8), A, (CROP, CROP), borderValue=0)
-        cover = cv2.GaussianBlur(cv2.erode(cover, np.ones((9, 9), np.uint8)), (0, 0), 4)
+        cover = cv2.warpAffine(np.full((128, 128), 255, np.uint8), A, (size, size), borderValue=0)
+        e = max(3, int(9 * k) | 1)
+        cover = cv2.GaussianBlur(cv2.erode(cover, np.ones((e, e), np.uint8)), (0, 0), 4 * k)
         c = (cover.astype(np.float32) / 255.0)[..., None]
         face = (up * c + live * (1 - c)).astype(np.uint8)
         if mp_pts is not None:
             oval = cv2.transform(mp_pts[FACE_OVAL][None].astype(np.float32), M512)[0]
-            mask = np.zeros((CROP, CROP), np.uint8)
+            mask = np.zeros((size, size), np.uint8)
             cv2.fillConvexPoly(mask, cv2.convexHull(np.round(oval).astype(np.int32)), 255)
-            mask = cv2.erode(mask, np.ones((15, 15), np.uint8))        # stay inside the jaw/hairline
-            mask = cv2.GaussianBlur(mask, (0, 0), 10)
+            e = max(3, int(15 * k) | 1)
+            mask = cv2.erode(mask, np.ones((e, e), np.uint8))           # stay inside the jaw/hairline
+            mask = cv2.GaussianBlur(mask, (0, 0), 10 * k)
         else:
-            mask = default_face_mask_512()
-        mask = (cv2.min(mask, cover).astype(np.float32) * FOREHEAD_FADE).astype(np.uint8)
+            mask = default_face_mask_512(size)
+        mask = (cv2.min(mask, cover).astype(np.float32) * forehead_fade(size)).astype(np.uint8)
         face = self._match_colour(face, live, mask)
         if mp_pts is not None:
-            mm = mouth_mask_512(mp_pts, M512)[..., None]
+            mm = mouth_mask_512(mp_pts, M512, size)[..., None]
             if mm.max() > 0:      # real teeth/tongue inside the swapped lips
                 face = (face * (1 - mm) + live * mm).astype(np.uint8)
         return face, live, mask
@@ -379,11 +399,13 @@ class HQSwapper:
         2. Low-frequency lighting match (engine.match_lighting): light from the left
            stays light from the left.
         """
-        core = mask > 200
-        if core.sum() < 500:
+        size = face.shape[0]
+        q = max(32, size // 4)                # statistics from a 1/4-size copy: same numbers, 16x cheaper
+        core = cv2.resize(mask, (q, q), interpolation=cv2.INTER_AREA) > 200
+        if core.sum() < 30:
             return face
-        mf, sf = lab_stats(face, core)
-        ml, sl = lab_stats(live, core)
+        mf, sf = lab_stats(cv2.resize(face, (q, q), interpolation=cv2.INTER_AREA), core)
+        ml, sl = lab_stats(cv2.resize(live, (q, q), interpolation=cv2.INTER_AREA), core)
         cur = np.stack([mf, sf, ml, sl])
         prev = getattr(self, "_colour_ema", None)
         self._colour_ema = cur if prev is None else 0.7 * prev + 0.3 * cur
@@ -392,7 +414,7 @@ class HQSwapper:
         lab = cv2.cvtColor(face, cv2.COLOR_BGR2LAB).astype(np.float32)
         lab = (lab - mf) * gain + ml
         face = cv2.cvtColor(np.clip(lab, 0, 255).astype(np.uint8), cv2.COLOR_LAB2BGR)
-        return match_lighting(face, live, mask, fw=270.0, strength=0.5)
+        return match_lighting(face, live, mask, fw=270.0 * size / CROP, strength=0.5)
 
     # -- step A3: less flicker ---------------------------------------------------------------
     def _temporal_smooth(self, face):
@@ -422,9 +444,12 @@ class HQSwapper:
         detail = enhanced - its input. Where today's face differs from that input (mouth
         moved, blink), the old detail would draw ghost teeth/eyelids, so it fades out there.
         """
-        enhancer.submit(face)                 # worker takes the newest face when it is free
+        now = time.monotonic()
+        if now - getattr(self, "_last_submit", 0.0) >= ENHANCE_MIN_INTERVAL:
+            enhancer.submit(face)             # worker takes the newest face when it is free
+            self._last_submit = now
         res = enhancer.latest()
-        if res is None:
+        if res is None or res[0].shape != face.shape:
             return face
         inp, enhanced, _ = res
         f = face.astype(np.float32)
@@ -437,7 +462,7 @@ class HQSwapper:
 
     # -- step C: back into the video frame ------------------------------------------------
     def _paste(self, frame, face, mask, M512, strength):
-        """Inverse-warp the 512 crop back into the frame through the feathered mask.
+        """Inverse-warp the face crop back into the frame through the feathered mask.
 
         The crop is usually ~3x bigger than the face on screen. Shrinking it with a proper
         area filter BEFORE warping avoids aliasing, which would otherwise shimmer.
@@ -445,14 +470,13 @@ class HQSwapper:
         h, w = frame.shape[:2]
         scale = float(np.sqrt(abs(np.linalg.det(M512[:, :2]))))     # crop px per frame px
         M = M512.copy()
+        crop = face.shape[0]
         if scale > 1.3:
-            size = max(16, int(round(CROP / scale)))
-            k = size / CROP
+            size = max(16, int(round(crop / scale)))
+            k = size / crop
             face = cv2.resize(face, (size, size), interpolation=cv2.INTER_AREA)
             mask = cv2.resize(mask, (size, size), interpolation=cv2.INTER_AREA)
             M = (M * k).astype(np.float32)
-        else:
-            size = CROP
         IM = cv2.invertAffineTransform(M)
         back = cv2.warpAffine(face, IM, (w, h), flags=cv2.INTER_LINEAR, borderMode=cv2.BORDER_REPLICATE)
         m = cv2.warpAffine(mask, IM, (w, h), flags=cv2.INTER_LINEAR, borderValue=0)
