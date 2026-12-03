@@ -48,6 +48,7 @@ from .engine import (EYE_L_RING, EYE_R_RING, FACE_OVAL, MOUTH_L, MOUTH_R, NOSE_T
                      match_lighting)
 from .landmarks import OneEuro
 from .workers import LatestOnlyWorker
+from .headpose import estimate_pose
 from .enhancer import FFHQ_512, AsyncEnhancer, EnhancerUnavailable, FaceEnhancer, find_enhancer, \
     missing_message as enhancer_missing_message, ENHANCERS, COREML_CACHE, DEFAULT_KIND as DEFAULT_ENHANCER
 
@@ -190,6 +191,32 @@ def default_face_mask_512(size=CROP):
     m = np.zeros((size, size), np.uint8)
     cv2.ellipse(m, (int(256 * k), int(290 * k)), (int(150 * k), int(195 * k)), 0, 0, 360, 255, -1)
     return cv2.GaussianBlur(m, (0, 0), 12 * k)
+
+
+def face_mask(mp_pts, M512, cover, size=CROP):
+    """Where the swapped face is shown, in the aligned face crop (uint8, 0..255).
+
+    The face outline (MediaPipe's FACE_OVAL, as a convex hull) warped into the crop,
+    shrunk a little and feathered, limited to where the swap network has output
+    (`cover`), and faded out towards the hairline.
+    """
+    k = size / CROP
+    if mp_pts is not None:
+        oval = cv2.transform(mp_pts[FACE_OVAL][None].astype(np.float32), M512)[0]
+        mask = np.zeros((size, size), np.uint8)
+        cv2.fillConvexPoly(mask, cv2.convexHull(np.round(oval).astype(np.int32)), 255)
+        e = max(3, int(15 * k) | 1)
+        mask = cv2.erode(mask, np.ones((e, e), np.uint8))           # stay inside the jaw/hairline
+        mask = cv2.GaussianBlur(mask, (0, 0), 10 * k)
+    else:
+        mask = default_face_mask_512(size)
+    return (cv2.min(mask, cover).astype(np.float32) * forehead_fade(size)).astype(np.uint8)
+
+
+def cover_mask(M128, M512, size=CROP):
+    """Where the swap network's 128 crop lands inside the aligned face crop (soft ellipse)."""
+    A = (_to3x3(M512) @ np.linalg.inv(_to3x3(M128)))[:2].astype(np.float32)
+    return cv2.warpAffine(soft_ellipse_128(), A, (size, size), flags=cv2.INTER_LINEAR, borderValue=0)
 
 
 class HQUnavailable(RuntimeError):
@@ -403,6 +430,7 @@ class HQSwapper:
         """
         if self._latent is None:
             return frame, False
+        self.debug = {"pose": estimate_pose(mp_pts, frame.shape) if mp_pts is not None else None}
         kps = self._keypoints(frame, mp_pts)
         now = time.monotonic()
         if kps is None:
@@ -422,6 +450,7 @@ class HQSwapper:
         use_enh = enhancer is not None and enh_blend > 0
         size = CROP if use_enh else FAST_CROP
         Mc = similarity_transform(kps, FFHQ_512 * (size / CROP))  # frame -> aligned face crop
+        self.debug.update(M=Mc * (CROP / size), kps=kps)
         # Hand this frame's face to the swap thread and use the newest face it has finished.
         # Because the 128 crop is always lined up the same way (eyes, nose, mouth at fixed
         # spots), a face swapped one frame ago still fits the head where it is NOW.
@@ -454,16 +483,7 @@ class HQSwapper:
         cover = cv2.warpAffine(soft_ellipse_128(), A, (size, size), flags=cv2.INTER_LINEAR, borderValue=0)
         c = (cover.astype(np.float32) / 255.0)[..., None]
         face = (up * c + live * (1 - c)).astype(np.uint8)
-        if mp_pts is not None:
-            oval = cv2.transform(mp_pts[FACE_OVAL][None].astype(np.float32), M512)[0]
-            mask = np.zeros((size, size), np.uint8)
-            cv2.fillConvexPoly(mask, cv2.convexHull(np.round(oval).astype(np.int32)), 255)
-            e = max(3, int(15 * k) | 1)
-            mask = cv2.erode(mask, np.ones((e, e), np.uint8))           # stay inside the jaw/hairline
-            mask = cv2.GaussianBlur(mask, (0, 0), 10 * k)
-        else:
-            mask = default_face_mask_512(size)
-        mask = (cv2.min(mask, cover).astype(np.float32) * forehead_fade(size)).astype(np.uint8)
+        mask = face_mask(mp_pts, M512, cover, size)
         face = self._match_colour(face, live, mask)
         if mp_pts is not None:
             mm = mouth_mask_512(mp_pts, M512, size)[..., None]
@@ -565,6 +585,8 @@ class HQSwapper:
         IM = cv2.invertAffineTransform(M)
         back = cv2.warpAffine(face, IM, (w, h), flags=cv2.INTER_LINEAR, borderMode=cv2.BORDER_REPLICATE)
         m = cv2.warpAffine(mask, IM, (w, h), flags=cv2.INTER_LINEAR, borderValue=0)
+        if hasattr(self, "debug"):
+            self.debug["mask_frame"] = m             # for the debug overlay and the diagnosis tool
         back = match_grain(back, frame, m)            # upscaled faces are too clean
         a = m.astype(np.float32) / 255.0 * float(np.clip(strength, 0, 1))
         ys, xs = np.nonzero(m)

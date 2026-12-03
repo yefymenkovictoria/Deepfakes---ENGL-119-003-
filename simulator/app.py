@@ -24,6 +24,8 @@ from flask import Flask, jsonify, request, send_from_directory, Response
 from . import safeguards
 from .engine import DeepfakeEngine, Params, Reference, edit_landmarks
 from .hq_swap import HQManager
+from .debug_view import draw_debug
+from .headpose import estimate_pose
 from .landmarks import FaceTracker, ModelMissing, MODEL_PATH, ensure_model
 
 STATIC = Path(__file__).resolve().parent / "static"
@@ -230,6 +232,12 @@ def frame():
         used = "hq" if out is not None else "fast"
         if out is None:
             out = _engine.render(img, pts, prm)
+        if request.args.get("debug") == "1":         # developer overlay, off by default
+            info = getattr(_hq.swapper, "debug", None) if used == "hq" else None
+            if info is None:
+                info = {"pose": estimate_pose(pts, img.shape) if pts is not None else None,
+                        "note": "Fast (classical) swap: no HQ mask to show"}
+            out = draw_debug(out, pts, info)
         verdicts = safeguards.run_all(img, out)
         ms = (time.perf_counter() - t0) * 1000
     ok, buf = cv2.imencode(".jpg", _badge(out), [cv2.IMWRITE_JPEG_QUALITY, 88])

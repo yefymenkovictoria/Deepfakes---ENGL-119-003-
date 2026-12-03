@@ -47,6 +47,7 @@ $("start").onclick = async () => {
 function params(){
   const q = new URLSearchParams({mode, backend, enh: $("enh").checked ? "1" : "0", enh_model: $("enh_model").value});
   sliders.forEach(s => q.set(s, $(s).value));
+  if (new URLSearchParams(location.search).get("debug") === "1") q.set("debug", "1");   // developer overlay
   return q.toString();
 }
 

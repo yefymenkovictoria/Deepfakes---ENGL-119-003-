@@ -542,3 +542,34 @@ def test_soft_ellipse_has_no_hard_corners():
     assert m.shape == (128, 128) and m[64, 64] == 255
     assert m[0, 0] == 0 and m[0, 127] == 0 and m[127, 0] == 0 and m[127, 127] == 0
     assert H.soft_ellipse_128() is m                       # made once, then cached
+
+
+# ------------------------------------------------------------------ head turns (step 1: diagnosis tools)
+from simulator.headpose import estimate_pose, project_face, visible_face_mask
+from simulator.debug_view import draw_debug
+
+
+def test_pose_round_trip_on_the_average_face():
+    for yaw, pitch, roll in ((0, 0, 0), (40, -15, 10), (-65, 20, -20)):
+        est = estimate_pose(project_face(yaw, pitch, roll), (480, 640))
+        assert np.allclose(est.as_tuple(), (yaw, pitch, roll), atol=0.5)
+
+
+def test_turned_face_hides_the_far_side():
+    front = (visible_face_mask(yaw=0) > 0).sum()
+    turned = (visible_face_mask(yaw=60) > 0).sum()
+    assert turned < 0.8 * front
+
+
+def test_debug_overlay_draws_without_changing_the_input():
+    f = sample_frame(); before = f.copy()
+    out = draw_debug(f, tutte_mesh(), {"pose": estimate_pose(project_face(20), (480, 640))})
+    assert np.array_equal(f, before) and not np.array_equal(out, f)
+
+
+def test_debug_view_is_off_unless_asked():
+    A._hq = _manager_with(None)
+    c, h = _client_with_reference()
+    plain = c.post("/api/frame?mode=swap&backend=hq", data=_jpg(), headers=h).data
+    dbg = c.post("/api/frame?mode=swap&backend=hq&debug=1", data=_jpg(), headers=h).data
+    assert plain != dbg
