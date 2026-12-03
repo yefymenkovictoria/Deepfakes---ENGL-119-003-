@@ -287,8 +287,11 @@ def main():
     ap.add_argument("--synthetic", action="store_true", help="geometry-only sweep, no clip needed")
     ap.add_argument("--no-mirror", action="store_true", help="the clip is already mirrored")
     ap.add_argument("--enhance", action="store_true", help="also run the GFPGAN enhancer")
+    ap.add_argument("--colour", choices=["reinhard", "hist"], default="reinhard",
+                    help="colour transfer to test (compare the seam colour error of both)")
     ap.add_argument("--out", type=Path, help="write the report here (markdown) instead of printing")
     a = ap.parse_args()
+    H.COLOUR_MODE = a.colour
     if a.synthetic:
         text = synthetic_report()
     elif a.clip and a.reference:

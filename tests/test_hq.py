@@ -724,3 +724,14 @@ def test_short_tracking_drop_holds_last_position_then_lets_go():
     outs = [sw.render(f, None) for _ in range(5)]                  # tracking lost
     assert sw.opacity == [0.8, 0.6, 0.4]                           # 3 held frames, fading
     assert outs[-1][0] is f and not outs[-1][1]                    # then: the real frame
+
+
+# ------------------------------------------------------------------ step 5: colour variants
+def test_hist_match_moves_face_colours_to_the_live_face():
+    rng = np.random.default_rng(0)
+    face = np.clip(rng.normal(90, 20, (64, 64, 3)), 0, 255).astype(np.uint8)
+    live = np.clip(rng.normal(160, 30, (64, 64, 3)), 0, 255).astype(np.uint8)
+    core = np.ones((64, 64), bool)
+    out = H.apply_lut_lab(face, H.hist_match_lab(face, live, core, 64))
+    lab = lambda x: cv2.cvtColor(x, cv2.COLOR_BGR2LAB).reshape(-1, 3).astype(float)
+    assert np.abs(lab(out).mean(0) - lab(live).mean(0)).max() < 4

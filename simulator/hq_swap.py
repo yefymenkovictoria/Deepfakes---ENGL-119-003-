@@ -97,6 +97,11 @@ MIN_DET_SCORE = 0.45      # InsightFace detector confidence below this -> fade o
 FADE_STEP = 0.2           # opacity change per frame: 5 frames from full to none (~0.2 s)
 HOLD_FRAMES = 3           # keep the last alignment this many frames when tracking drops
 
+# Colour transfer from the live face to the swapped one: "reinhard" (LAB mean/spread,
+# default) or "hist" (LAB histogram matching, from DeepFaceLab). Compare both on a recorded
+# clip with tools/headturn_report.py --colour reinhard / --colour hist.
+COLOUR_MODE = "reinhard"
+
 MASK_TRIM_FROM = 5.0      # yaw (deg) where the far-side trim starts ...
 MASK_TRIM_FULL = 60.0     # ... and where it reaches its full size
 MASK_FAR_TRIM = 0.03      # far-side cut-back at full turn, as a share of the crop
@@ -175,6 +180,32 @@ def soft_ellipse_128(axis=0.44, blur=12.0):
     r = int(128 * axis)
     cv2.ellipse(m, (64, 64), (r, r), 0, 0, 360, 255, -1)
     return cv2.GaussianBlur(m, (31, 31), blur)
+
+
+def hist_match_lab(face, live, core, q):
+    """Per-channel histogram matching in LAB inside the face (the alternative to Reinhard).
+
+    Maps each L/a/b value of the swapped face to the value at the same rank (quantile) in
+    the live face, using only the pixels inside `core` (a q x q downscaled mask).
+    Adapted from DeepFaceLab (GPL-3.0): core/imagelib/color_transfer.channel_hist_match.
+    """
+    lab_f = cv2.cvtColor(face, cv2.COLOR_BGR2LAB)
+    small_f = cv2.cvtColor(cv2.resize(face, (q, q), interpolation=cv2.INTER_AREA), cv2.COLOR_BGR2LAB)
+    small_l = cv2.cvtColor(cv2.resize(live, (q, q), interpolation=cv2.INTER_AREA), cv2.COLOR_BGR2LAB)
+    luts = []
+    qs = np.linspace(0, 1, 256)
+    for c in range(3):
+        src = np.sort(small_f[..., c][core].astype(np.float32))
+        ref = np.sort(small_l[..., c][core].astype(np.float32))
+        cdf = np.searchsorted(src, np.arange(256), side="right") / len(src)     # value -> rank
+        luts.append(np.interp(cdf, qs, np.quantile(ref, qs)))                  # rank -> live value
+    return np.stack(luts, 1)                                                     # (256, 3) look-up table
+
+
+def apply_lut_lab(face, lut):
+    lab = cv2.cvtColor(face, cv2.COLOR_BGR2LAB)
+    out = np.stack([lut[lab[..., c], c] for c in range(3)], -1)
+    return cv2.cvtColor(np.clip(out, 0, 255).astype(np.uint8), cv2.COLOR_LAB2BGR)
 
 
 def lab_stats(img, m):
@@ -462,6 +493,7 @@ class HQSwapper:
         self._prev_face = None               # last swapped face crop: belongs to the old visitor
         self._held, self._alpha = None, 0.0  # their last face position, too
         self._colour_ema = None
+        self._lut_ema = None
         self._kps_offset = None
         self._M128_filter.reset()
         self._Mc_filter.reset()
@@ -688,6 +720,14 @@ class HQSwapper:
         core = cv2.resize(mask, (q, q), interpolation=cv2.INTER_AREA) > 200
         if core.sum() < 30:
             return face
+        if COLOUR_MODE == "hist":
+            # Histogram variant; the look-up table is averaged over frames like the statistics
+            # below, so the colour does not pulse.
+            lut = hist_match_lab(face, live, core, q)
+            prev = getattr(self, "_lut_ema", None)
+            self._lut_ema = lut if prev is None or prev.shape != lut.shape else 0.7 * prev + 0.3 * lut
+            face = apply_lut_lab(face, self._lut_ema)
+            return match_lighting(face, live, mask, fw=270.0 * size / CROP, strength=0.5)
         mf, sf = lab_stats(cv2.resize(face, (q, q), interpolation=cv2.INTER_AREA), core)
         ml, sl = lab_stats(cv2.resize(live, (q, q), interpolation=cv2.INTER_AREA), core)
         cur = np.stack([mf, sf, ml, sl])
