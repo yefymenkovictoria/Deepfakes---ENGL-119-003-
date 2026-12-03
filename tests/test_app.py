@@ -79,3 +79,10 @@ def test_bad_slider_values_are_clamped_not_crashing():
 def test_server_binds_to_localhost_only():
     import inspect
     assert inspect.signature(A.main).parameters["host"].default == "127.0.0.1"
+
+
+def test_page_is_the_minimal_two_panel_layout():
+    html = A.app.test_client().get("/").data.decode()
+    assert 'id="agree"' in html and "consenting adults only" in html       # consent before camera
+    assert 'id="live"' in html and 'id="out"' in html and "SYNTHETIC" in html
+    assert 'type="range"' not in html and 'id="mode"' not in html          # no sliders, no mode switch

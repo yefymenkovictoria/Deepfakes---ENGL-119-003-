@@ -10,109 +10,47 @@
 </head>
 <body>
 <header>
-  <div>
-    <h1>Who Owns Your Face?</h1>
-    <p class="sub">Live deepfake simulator &middot; companion to the report <em>Advocating for Safety Against Deepfakes</em></p>
-  </div>
+  <h1>Who Owns Your Face?</h1>
   <span class="pill" id="pill">starting&hellip;</span>
 </header>
 
 <main>
-  <section class="stage">
-    <div class="views" id="views">
-      <figure id="figOrig" hidden><canvas id="orig"></canvas><figcaption>Real (you)</figcaption></figure>
-      <figure><canvas id="out"></canvas><figcaption>Synthetic <span id="stats"></span></figcaption></figure>
+  <div class="panels">
+    <figure>
+      <video id="live" playsinline muted></video>
+      <div class="placeholder" id="livePh">Camera off</div>
+      <figcaption>Live camera (you)</figcaption>
+    </figure>
+    <figure class="fake">
+      <canvas id="out"></canvas>
+      <div class="placeholder" id="outPh">The deepfake appears here</div>
+      <span class="badge">SYNTHETIC</span>
+      <figcaption>Deepfake <span id="stats"></span></figcaption>
+    </figure>
+  </div>
+
+  <div class="controls">
+    <label class="check"><input type="checkbox" id="agree">
+      I am 18 or older and consent to this demonstration. Nothing is saved or uploaded.</label>
+    <div class="row">
+      <label class="upload" id="uploadBtn" aria-disabled="true">
+        <input type="file" id="refFile" accept="image/*" disabled>
+        <span>Choose reference photo</span>
+      </label>
+      <button id="toggle" disabled>Start</button>
     </div>
-    <div id="notice" class="notice" hidden></div>
-    <div class="bar">
-      <button id="compare" class="ghost">Compare side by side</button>
-      <button id="reset" class="ghost">Reset controls</button>
-      <button id="endSession" class="ghost">Next visitor (forget everything)</button>
-    </div>
-  </section>
-
-  <aside class="panel">
-    <h2>Mode</h2>
-    <div class="seg" id="mode">
-      <button data-m="forge" class="on">Expression Forge</button>
-      <button data-m="swap">Face Swap</button>
-    </div>
-
-    <div id="forgeBox">
-      <h2>Reshape your face</h2>
-      <label>Smile <input type="range" id="smile" min="-1" max="1" step="0.05" value="0"></label>
-      <label>Brow raise <input type="range" id="brow" min="-1" max="1" step="0.05" value="0"></label>
-      <label>Eye size <input type="range" id="eyes" min="-1" max="1" step="0.05" value="0"></label>
-      <label>Jaw (slim / heavy) <input type="range" id="jaw" min="-1" max="1" step="0.05" value="0"></label>
-      <label>Nose width <input type="range" id="nose" min="-1" max="1" step="0.05" value="0"></label>
-      <label>Lip fullness <input type="range" id="lips" min="-1" max="1" step="0.05" value="0"></label>
-    </div>
-
-    <div id="swapBox" hidden>
-      <h2>Reference face</h2>
-      <p class="hint">Upload a clear, front-facing photo of <b>a consenting adult</b> (yourself or a teammate). Never a celebrity, a minor, or someone who has not agreed. It stays in memory only.</p>
-      <input type="file" id="refFile" accept="image/*">
-      <div class="row"><button id="refClear" class="ghost">Remove reference</button><span id="refState" class="hint"></span></div>
-
-      <h2>Backend</h2>
-      <div class="seg" id="backend">
-        <button data-b="fast" class="on">Fast (classical)</button>
-        <button data-b="hq">HQ (InsightFace)</button>
-      </div>
-      <div id="hqBox" hidden>
-        <label class="check"><input type="checkbox" id="enh"> Face enhancer: sharper skin, eyes, teeth</label>
-        <label>Enhancer model
-          <select id="enh_model">
-            <option value="gfpgan" selected>GFPGAN v1.4 (faster)</option>
-            <option value="codeformer">CodeFormer (keeps identity closer, slower)</option>
-          </select>
-        </label>
-        <label>Enhancer blend (0-100) <input type="range" id="enh_blend" min="0" max="100" step="5" value="80"></label>
-      </div>
-      <p class="hint" id="fpsByBackend">Fast: &ndash; fps &middot; HQ: &ndash; fps</p>
-      <p class="hint" id="hqNote"></p>
-      <p class="hint warn-text">HQ uses InsightFace's inswapper_128 (and CodeFormer/GFPGAN for the enhancer),
-        models released for <b>non-commercial research use only</b> as far as we know (licences not verified
-        by us; see README). Off by default.</p>
-      <details class="checklist">
-        <summary>Realism checklist (booth)</summary>
-        <ul>
-          <li><b>Light:</b> soft, even light from the front (lamp or window behind the laptop). No strong side light, no bright window behind the person.</li>
-          <li><b>Distance:</b> face about a third of the frame height (roughly an arm's length), centred, head turns under ~30&deg;.</li>
-          <li><b>Reference photo:</b> consenting adult, front-facing, sharp, evenly lit, eyes open, mouth closed, no glasses or hair over the face, face at least ~300 px wide.</li>
-          <li><b>Best match:</b> similar face shape, hairline and skin tone to the person on camera.</li>
-          <li><b>Settings:</b> HQ + enhancer on, blend 60&ndash;80, identity strength 100.</li>
-          <li><b>Still gives it away:</b> hairline and ears, teeth edges when laughing, fast head turns, hands in front of the face. Point these out: that is the human-literacy lesson.</li>
-        </ul>
-      </details>
-      <label>Identity strength <input type="range" id="strength" min="0" max="1" step="0.05" value="1"></label>
-    </div>
-
-    <h2>Realism</h2>
-    <label>Skin smoothing <input type="range" id="smooth" min="0" max="1" step="0.05" value="0.35"></label>
-
-    <h2>What this shows</h2>
-    <p class="hint">A classical computer-vision fake: tracked face mesh, warped and blended in real time. It is a simple fake on purpose. The report's four safeguards (detection, watermarking, hash matching, literacy) will be tested against it in the next phase.</p>
-    <p class="credit">Built by Victoria Yefymenko &middot; University of Waterloo<br>
-      Free software under the GNU AGPL-3.0 &middot;
-      <a href="https://github.com/yefymenkovictoria/Deepfakes---ENGL-119-003-" target="_blank" rel="noopener">Source code</a>
-      &middot; builds on Deep-Live-Cam, InsightFace, GFPGAN, CodeFormer, MediaPipe (see NOTICE)</p>
-  </aside>
+    <p class="note">Reference photo: <b>consenting adults only</b> (yourself or someone who has agreed).
+      No celebrities, no minors. It stays in memory; <b>Stop</b> forgets it.</p>
+    <p class="status" id="status" role="status"></p>
+  </div>
 </main>
 
-<div class="modal" id="gate">
-  <div class="card">
-    <h2>Before we start</h2>
-    <p>This demo uses your webcam to generate a <b>synthetic</b> version of your face, to show how easy deepfakes are to make.</p>
-    <ul>
-      <li>Video is processed on this computer only. Nothing is saved or uploaded.</li>
-      <li>Every output frame is stamped <b>SYNTHETIC</b>.</li>
-      <li>Only use faces of adults who have agreed. No minors, no public figures, no intimate content.</li>
-    </ul>
-    <label class="check"><input type="checkbox" id="agree"> I am 18 or older and consent to this demonstration.</label>
-    <button id="start" disabled>Start camera</button>
-  </div>
-</div>
+<footer>
+  Built by Victoria Yefymenko &middot; University of Waterloo &middot; ENGL 119 &middot;
+  free software under the GNU AGPL-3.0 &middot;
+  <a href="https://github.com/yefymenkovictoria/Deepfakes---ENGL-119-003-" target="_blank" rel="noopener">Source code</a>
+  &middot; builds on Deep-Live-Cam, DeepFaceLab, InsightFace, GFPGAN, MediaPipe (see NOTICE)
+</footer>
 <script src="/static/app.js"></script>
 </body>
 </html>

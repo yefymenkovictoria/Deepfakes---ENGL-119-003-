@@ -1,47 +1,40 @@
 /* Copyright (C) 2026 Victoria Yefymenko | SPDX-License-Identifier: AGPL-3.0-or-later */
-/* Author: Victoria Yefymenko */
-:root{--bg:#0d1017;--panel:#151a24;--line:#242b3a;--ink:#e8ecf4;--mut:#8a94a8;--acc:#6ea8ff;--warn:#ffb454}
+/* Author: Victoria Yefymenko - ENGL 119 Section 003. Minimal two-panel layout. */
+:root{
+  --bg:#0d1016; --panel:#151a23; --line:#262e3b; --ink:#e8ecf2; --mute:#9aa6b6;
+  --accent:#4f8cff; --stop:#e0484f; --ok:#3fb27f; --bad:#e0484f;
+}
 *{box-sizing:border-box}
-body{margin:0;background:var(--bg);color:var(--ink);font:15px/1.45 -apple-system,BlinkMacSystemFont,"Segoe UI",Inter,Roboto,sans-serif}
-header{display:flex;justify-content:space-between;align-items:center;padding:18px 28px;border-bottom:1px solid var(--line)}
-h1{margin:0;font-size:22px;letter-spacing:.2px}
-.sub{margin:2px 0 0;color:var(--mut);font-size:13px}
-.pill{padding:5px 12px;border:1px solid var(--line);border-radius:99px;color:var(--mut);font-size:12px}
-.pill.ok{color:#6be39a;border-color:#2a5a40}.pill.bad{color:#ff7b7b;border-color:#5a2a2a}
-main{display:grid;grid-template-columns:1fr 340px;gap:22px;padding:22px 28px;max-width:1400px;margin:auto}
-.stage{min-width:0}
-.views{display:flex;gap:14px;flex-wrap:wrap}
-figure{margin:0;flex:1 1 320px;background:#000;border:1px solid var(--line);border-radius:14px;overflow:hidden;position:relative}
-canvas{display:block;width:100%;height:auto;background:#000}
-figcaption{position:absolute;top:10px;left:12px;background:#000a;padding:3px 10px;border-radius:99px;font-size:12px}
-#stats{color:var(--mut);margin-left:6px}
-.bar{display:flex;gap:10px;margin-top:12px}
-.notice{margin-top:12px;padding:12px 14px;border:1px solid #5a4520;background:#2a2012;color:var(--warn);border-radius:10px;font-size:14px}
-.panel{background:var(--panel);border:1px solid var(--line);border-radius:14px;padding:6px 18px 18px;align-self:start}
-h2{font-size:12px;text-transform:uppercase;letter-spacing:1.2px;color:var(--mut);margin:18px 0 8px}
-label{display:block;margin:10px 0;font-size:14px}
-select{width:100%;margin-top:4px;background:#0f131b;color:var(--ink);border:1px solid var(--line);border-radius:8px;padding:6px}
-input[type=range]{width:100%;accent-color:var(--acc);margin-top:4px}
-.seg{display:flex;border:1px solid var(--line);border-radius:10px;overflow:hidden}
-.seg button{flex:1;background:none;border:0;color:var(--mut);padding:9px;cursor:pointer;font:inherit}
-.seg button.on{background:var(--acc);color:#07101f;font-weight:600}
-button{font:inherit;cursor:pointer}
-.ghost{background:none;color:var(--ink);border:1px solid var(--line);border-radius:9px;padding:7px 12px}
-.ghost:hover{border-color:var(--acc)}
-.hint{color:var(--mut);font-size:13px;margin:6px 0}
-.row{display:flex;gap:10px;align-items:center;margin:8px 0}
-.warn-text{color:var(--warn)}
-.checklist{margin:10px 0;border:1px solid var(--line);border-radius:10px;padding:8px 12px;font-size:13px}
-.checklist summary{cursor:pointer;color:var(--ink);font-weight:600}
-.checklist ul{margin:8px 0 2px;padding-left:18px;color:#c6cddc}
-.checklist li{margin:5px 0}
-.credit{margin-top:16px;color:var(--mut);font-size:12px;border-top:1px solid var(--line);padding-top:12px}
-.modal{position:fixed;inset:0;background:#000c;display:flex;align-items:center;justify-content:center;z-index:9}
-.modal.hide{display:none}
-.card{background:var(--panel);border:1px solid var(--line);border-radius:16px;padding:26px;max-width:480px}
-.card h2{font-size:20px;text-transform:none;letter-spacing:0;color:var(--ink);margin:0 0 10px}
-.card li{margin:6px 0;color:#c6cddc}
-.check{display:flex;gap:10px;align-items:flex-start;margin:16px 0}
-#start{width:100%;padding:12px;border:0;border-radius:10px;background:var(--acc);color:#07101f;font-weight:700}
-#start:disabled{opacity:.35;cursor:not-allowed}
-@media(max-width:900px){main{grid-template-columns:1fr}}
+html,body{margin:0;background:var(--bg);color:var(--ink);font:15px/1.45 system-ui,-apple-system,"Segoe UI",sans-serif}
+header{display:flex;align-items:center;justify-content:space-between;gap:12px;padding:14px 20px;border-bottom:1px solid var(--line)}
+h1{font-size:20px;margin:0;font-weight:650;letter-spacing:.2px}
+.pill{font-size:12px;padding:3px 10px;border-radius:999px;border:1px solid var(--line);color:var(--mute)}
+.pill.ok{color:var(--ok);border-color:var(--ok)} .pill.bad{color:var(--bad);border-color:var(--bad)}
+
+main{max-width:1180px;margin:0 auto;padding:18px 20px 8px}
+.panels{display:grid;grid-template-columns:1fr 1fr;gap:16px}
+@media (max-width:760px){ .panels{grid-template-columns:1fr} }
+figure{position:relative;margin:0;background:var(--panel);border:1px solid var(--line);border-radius:14px;overflow:hidden;aspect-ratio:4/3}
+figure video,figure canvas{width:100%;height:100%;object-fit:cover;display:block;background:#000}
+figure video{transform:scaleX(-1)}                      /* a mirror, as people expect */
+.placeholder{position:absolute;inset:0;display:grid;place-items:center;color:var(--mute);font-size:14px;background:var(--panel)}
+.placeholder[hidden]{display:none}
+figcaption{position:absolute;left:10px;bottom:10px;font-size:13px;padding:3px 9px;border-radius:8px;background:rgba(0,0,0,.55)}
+.badge{position:absolute;top:10px;right:10px;font-weight:700;font-size:12px;letter-spacing:1px;padding:3px 9px;border-radius:6px;background:var(--bad);color:#fff}
+
+.controls{max-width:760px;margin:18px auto 0;text-align:center}
+.check{display:flex;gap:8px;align-items:flex-start;justify-content:center;text-align:left;color:var(--ink)}
+.check input{margin-top:3px}
+.row{display:flex;gap:12px;justify-content:center;flex-wrap:wrap;margin:14px 0 8px}
+button,.upload{font:inherit;font-weight:600;border-radius:10px;padding:10px 20px;cursor:pointer;border:1px solid var(--line)}
+button{background:var(--accent);color:#fff;border-color:var(--accent);min-width:120px}
+button.stop{background:var(--stop);border-color:var(--stop)}
+button:disabled{opacity:.45;cursor:not-allowed}
+.upload{background:var(--panel);color:var(--ink);position:relative}
+.upload input{position:absolute;inset:0;opacity:0;cursor:pointer}
+.upload[aria-disabled="true"]{opacity:.45;cursor:not-allowed}
+.upload[aria-disabled="true"] input{cursor:not-allowed}
+.note{color:var(--mute);font-size:13px;margin:4px 0}
+.status{min-height:1.4em;color:var(--ink);font-size:14px;margin:8px 0 0}
+footer{color:var(--mute);font-size:12px;text-align:center;padding:22px 20px}
+footer a{color:var(--accent)}
