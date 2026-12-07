@@ -10,3 +10,4 @@ models/*.onnx
 models/*.part
 models/buffalo_l/
 models/.coreml_cache/
+simulator/photo_bank/*.jpg
