@@ -45,11 +45,10 @@ python app.py
 
 Open **http://127.0.0.1:5000**. The stage has two panels: your **LIVE CAMERA** on the left, the
 **SYNTHETIC** output on the right (stamped SYNTHETIC). Below them: tick the consent box, press **Start**,
-choose a reference photo (consenting adults only). **Stop** turns the camera off and makes the server forget
-the reference photo, the identity, every safeguard result and the consent token (do this between visitors).
+choose a reference photo (consenting adults only). **Open photo bank** lets you add, select, and remove approved reference photos stored locally under `simulator/photo_bank/`; the bank is excluded from Git. **Stop** turns the camera off and makes the server forget the active reference photo, identity, every safeguard result and consent token (do this between visitors). Photos deliberately saved in the bank remain there for reuse until removed in the bank.
 **Fake quality** (Crude / Standard / High) sets how convincing the swap is; High uses the GFPGAN enhancer.
 The page falls back to the classical swap (with a note) if the HQ models are not installed.
-Scroll down for the **Safeguard Lab**. The top bar has **Story Mode** (a guided 4-step tour) and
+Scroll down for the **Safeguard Lab**. Each safeguard card has its own simulated response view of the current fake: detection and hash matches show a platform block, watermark shows whether provenance survived, and the human control lets the visitor flag it. A larger shared view applies the combined verdict. The original fake stays visible above for comparison. These are classroom responses, not real platform enforcement. The top bar has **Story Mode** (a guided 4-step tour) and
 **Booth Mode** (bigger type, fine settings hidden; readable from 2 m).
 
 **Fonts.** The page uses Space Grotesk and JetBrains Mono, self-hosted from `simulator/static/fonts/`
@@ -224,7 +223,8 @@ live, and the attacked frame is shown (still stamped SYNTHETIC).
 - **Combined catch rate**: the weighted stack (purple) vs. the best single layer (grey).
 - **Combined verdict**: the layer stack (click or press Space on a row to switch it). Points: detector 1,
   watermark 2, hash 1, human 2; a frame is flagged at 3 or more. With only the human able to add the
-  missing points, the verdict says the fake is caught only if a person spots it. The policy layer sits on top.
+  missing points, the combined image waits for a person's decision when needed. The Human literacy card's
+  **Flag this fake** control records that decision for the current frame. The policy layer sits on top.
 - **Real or fake?**: six face crops from this session, a confidence slider each, then accuracy, average
   confidence and the overconfidence gap, with a technique-based "what to look for" list (Huang & Hu 2025).
 
@@ -331,6 +331,12 @@ of the face, glasses frames, and a slight lag of the swapped face on fast head m
   The attacked preview in the attack panel is stamped again, so even a cropped copy says SYNTHETIC.
 - The safeguards area keeps quiz crops, hashes and detector calibration in memory only, for the current
   consenting session; **Stop** forgets them. All lab endpoints need the consent token.
+- The photo bank stores only images a visitor explicitly adds, on this computer, resized to a maximum
+  1280 px edge and re-encoded as JPEG (which strips source metadata). Bank APIs require the active consent
+  token; photos can be removed in the bank. Bank images persist across sessions and are gitignored.
+- On reference load, the app adds a 28%-opacity `ENGL 119 / SYNTHETIC` mark to its in-memory copy
+  before either swap backend uses it. The stored bank original is unchanged. Swaps may warp or weaken
+  that visible source mark; the separate invisible DWT-DCT output mark remains too.
 - Confirm with Dr. Van De Kemp whether the live booth needs any approval before the Dec 8 poster fair.
 
 ## Layout
@@ -354,6 +360,7 @@ simulator/
   lab.py               live checks, attack panel, summary grid and quiz (memory only)
   static/              browser UI: index.html, style.css (design system), app.js (stage),
                        lab.js (Safeguard Lab, curves, verdict, quiz, Story Mode), fonts/ (self-hosted)
+  photo_bank/          optional locally stored reference photos (gitignored)
 tools/headturn_report.py  head-turn diagnosis (synthetic sweep or a recorded consenting clip)
 docs/                  diagnosis reports
 tests/                 offline tests with synthetic landmarks

@@ -46,12 +46,9 @@
     <div class="controls">
       <label class="consent"><input type="checkbox" id="agree">
         <span>I am 18 or older and consent to this demonstration.
-          <small>Nothing is saved or uploaded. The reference photo must be of a consenting adult (yourself or someone who agreed): no celebrities, no minors.</small></span></label>
+          <small>Live camera frames stay in memory and are not uploaded. Photo-bank images are saved on this computer only when you add them. Use an adult’s photo only with their agreement: no celebrities, no minors.</small></span></label>
       <div class="actions">
-        <label class="upload" id="uploadBtn" aria-disabled="true">
-          <input type="file" id="refFile" accept="image/*" disabled aria-label="Choose reference photo (consenting adults only)">
-          <span id="uploadText">Reference photo</span>
-        </label>
+        <button class="upload" id="photoBankBtn" disabled aria-haspopup="dialog" aria-controls="photoBankDialog">Open photo bank</button>
         <button class="primary" id="toggle" disabled>Start</button>
       </div>
       <div class="statusline">
@@ -72,7 +69,7 @@
   <section class="lab" id="lab" aria-labelledby="labTitle">
     <div class="section-head">
       <div><span class="kicker">Safeguard lab</span><h2 id="labTitle">Four layers, tested on your fake</h2></div>
-      <p class="caption">Each layer is checked live on this session's synthetic frames.
+      <p class="caption">Each layer is checked live on this session's synthetic frames. The screens show a classroom simulation of each safeguard’s response; the original SYNTHETIC demo continues above for comparison.
         Values tagged <span class="tag demo">demo-measured</span> are measured here, on this laptop, and say nothing about
         real-world accuracy. Lines marked <span class="tag pub">published</span> are quoted from the research, with the source.</p>
     </div>
@@ -83,6 +80,7 @@
           <label class="switch"><input type="checkbox" class="layer-on" data-k="detection" checked> on</label></header>
         <div class="title-row"><h3>Detection<small>demo detector: sharpness, noise, flicker</small></h3><span class="state" id="S-detection" tabindex="0">waiting</span></div>
         <div class="body">
+          <figure class="layer-screen"><canvas id="screen-detection" aria-label="Live frame checked by the demo detector"></canvas><figcaption>LIVE CHECK</figcaption></figure>
           <div class="readout-row"><span class="value" id="V-detection">&ndash;</span><span class="tag demo">demo-measured</span></div>
           <div class="meter"><b id="M-detection"></b><i id="T-detection"></i></div>
           <p class="reason" id="R-detection">Starts when the swap runs.</p>
@@ -97,8 +95,9 @@
       <article class="layer" id="L-watermark" data-k="watermark">
         <header><span class="kicker">Layer 02 &middot; weight 2</span>
           <label class="switch"><input type="checkbox" class="layer-on" data-k="watermark" checked> on</label></header>
-        <div class="title-row"><h3>Watermark<small>invisible DWT-DCT mark, 32 bits</small></h3><span class="state" id="S-watermark" tabindex="0">waiting</span></div>
+        <div class="title-row"><h3>Watermark<small>28% visible mark before swap + invisible output mark</small></h3><span class="state" id="S-watermark" tabindex="0">waiting</span></div>
         <div class="body">
+          <figure class="layer-screen"><canvas id="screen-watermark" aria-label="Live frame with a visible preview of the recovered invisible watermark payload"></canvas><figcaption>DECODED MARK PREVIEW</figcaption></figure>
           <div class="readout-row"><span class="value" id="V-watermark">&ndash;</span><span class="tag demo">demo-measured</span></div>
           <div class="meter"><b id="M-watermark"></b><i style="left:80%"></i></div>
           <p class="reason" id="R-watermark">Every output frame carries the mark.</p>
@@ -115,6 +114,7 @@
           <label class="switch"><input type="checkbox" class="layer-on" data-k="hash" checked> on</label></header>
         <div class="title-row"><h3>Hash match<small>pHash + dHash vs. a blocklist</small></h3><span class="state" id="S-hash" tabindex="0">waiting</span></div>
         <div class="body">
+          <figure class="layer-screen"><canvas id="screen-hash" aria-label="Live frame checked against the session hash list"></canvas><figcaption>HASH CHECK</figcaption></figure>
           <div class="readout-row"><span class="value" id="V-hash">&ndash;</span><span class="tag demo">demo-measured</span></div>
           <div class="meter"><b id="M-hash"></b><i id="T-hash"></i></div>
           <p class="reason" id="R-hash">The clean fakes go on this session's blocklist.</p>
@@ -131,14 +131,28 @@
           <label class="switch"><input type="checkbox" class="layer-on" data-k="literacy" checked> on</label></header>
         <div class="title-row"><h3>Human literacy<small>you, judging frames from this session</small></h3><span class="state" id="S-literacy" tabindex="0">untested</span></div>
         <div class="body">
+          <figure class="layer-screen"><canvas id="screen-literacy" aria-label="Live frame shown for human inspection"></canvas><figcaption>YOUR TURN</figcaption></figure>
           <div class="readout-row"><span class="value" id="V-literacy">&ndash;</span><span class="tag demo">demo-measured</span></div>
           <div class="meter"><b id="M-literacy"></b><i style="left:50%"></i></div>
           <p class="reason" id="R-literacy">Take the real-or-fake test below. Until then, people are counted at chance (50%).</p>
           <div class="defend setting"><a class="jump" href="#literacy">Go to the test</a></div>
+          <div class="human-gate"><button class="flag-fake" id="humanFlag" type="button">Flag this fake</button>
+            <small id="humanFlagNote">Your choice affects this screen and the combined gate.</small></div>
         </div>
         <p class="published" data-k="literacy"></p>
       </article>
     </div>
+
+    <article class="combined-screen" aria-labelledby="combinedScreenTitle">
+      <div class="combined-image"><canvas id="screen-combined" aria-label="Large live synthetic frame checked by all four safeguards"></canvas>
+        <span class="badge">SYNTHETIC</span><span class="combined-stamp">ALL FOUR SAFEGUARDS</span></div>
+      <div class="combined-copy"><span class="kicker">Combined view</span><h3 id="combinedScreenTitle">All safeguards, working together</h3>
+        <p class="caption">This larger view shows the same synthetic frame as the four checks above. The combined panel updates with their shared verdict.</p>
+        <div class="combined-readouts"><div><span class="kicker">Stack points</span><output class="value mono" id="combinedTotal">&ndash;</output><span class="mono">/ 3 to flag</span></div>
+          <p id="combinedVerdict" class="verdict-line">Waiting for the fake.</p></div>
+        <p class="caption" id="combinedRate"></p>
+      </div>
+    </article>
 
     <!-- ------------------------------------------------ attacker -->
     <div class="attackbar" id="attackbar">
@@ -243,6 +257,17 @@
     </div>
   </section>
 </main>
+
+<dialog class="photo-bank-dialog" id="photoBankDialog" aria-labelledby="photoBankTitle">
+  <header><div><span class="kicker">Local photo bank</span><h2 id="photoBankTitle">Choose a reference photo</h2></div>
+    <button class="ghost" id="closePhotoBank" aria-label="Close photo bank">Close</button></header>
+  <p class="caption">Photos are saved on this computer in the app’s photo bank. Add only an adult’s photo when they agreed to this demonstration. Images are resized and saved as JPEG; Stop clears the active session but keeps bank photos for next time.</p>
+  <div class="photo-bank-add"><label class="upload" for="bankFile">Choose image to add</label>
+    <input type="file" id="bankFile" accept="image/*" aria-label="Choose an image to add to the photo bank">
+    <button class="primary" id="addBankPhoto" disabled>Add to photo bank</button>
+    <span id="photoBankStatus" role="status" aria-live="polite"></span></div>
+  <div class="photo-bank-grid" id="photoBankGrid" aria-live="polite"></div>
+</dialog>
 
 <!-- ============================================================ Story Mode (guided, 4 steps) -->
 <div class="story" id="story" role="dialog" aria-labelledby="storyTitle" hidden>

@@ -31,7 +31,7 @@ const S = {                               // everything the page knows (memory o
   curves: {},                             // quality -> curve answer
   on: {detection: true, watermark: true, hash: true, literacy: true},
   thr: {det: 0.5, hash: 10}, step: 28,
-  budget: 0, quiz: null,
+  budget: 0, quiz: null, humanDecision: null,
 };
 
 // ------------------------------------------------------------------ small helpers
@@ -129,11 +129,20 @@ function renderCards(){
   $("T-detection").style.left = (100 * S.thr.det) + "%";
   $("T-hash").style.left = (100 - S.thr.hash * 100 / 32) + "%";
   // Human literacy: from this visitor's test (or chance until then).
-  if(S.quiz){
+  if(S.humanDecision === true){
+    setLayer("literacy", {value: S.quiz ? S.quiz.accuracy : "FLAGGED", unit: S.quiz ? "% right" : "",
+      meter: S.quiz ? S.quiz.accuracy : 100, state: "holding", label: "frame flagged",
+      reason: S.quiz ? `You flagged this fake. Your quiz accuracy is ${S.quiz.accuracy}%.` : "You flagged this synthetic frame for human review."});
+  }else if(S.quiz){
     const a = S.quiz.accuracy;
     setLayer("literacy", {value: a, unit: "% right", meter: a, state: a >= 80 ? "holding" : a >= 60 ? "degraded" : "failed",
       reason: `You felt ${S.quiz.confidence}% sure` + (S.quiz.gap > 0 ? `: overconfident by ${S.quiz.gap} points.` : "; well calibrated.")});
   }
+  const flagButton = $("humanFlag");
+  flagButton.disabled = !cur || !S.on.literacy;
+  flagButton.textContent = S.humanDecision === true ? "Clear my flag" : "Flag this fake";
+  flagButton.setAttribute("aria-pressed", String(S.humanDecision === true));
+  $("humanFlagNote").textContent = S.humanDecision === true ? "Your flag holds this frame in the literacy and combined views." : "Inspect the frame, then choose whether to hold it for review.";
   LAYERS.forEach(k => {                                     // a switched-off layer says so
     const on = S.on[k];
     $("L-" + k).classList.toggle("off", !on);
@@ -171,7 +180,12 @@ function renderVerdict(){
     li.classList.toggle("off", !S.on[k]);
     li.classList.remove("caught", "missed");
     if(!S.on[k]){ b.textContent = "off"; return; }
-    if(k === "literacy"){ b.textContent = `${Math.round(100 * humanP())}%`; return; }
+    if(k === "literacy"){
+      if(!cur){ b.textContent = "–"; return; }
+      if(S.humanDecision === true){ li.classList.add("caught"); b.textContent = `+${WEIGHT.literacy}`; pts += WEIGHT.literacy; }
+      else b.textContent = `${Math.round(100 * humanP())}%`;
+      return;
+    }
     if(!cur){ b.textContent = "–"; return; }
     const ok = caught(cur.res)[k];
     li.classList.add(ok ? "caught" : "missed");
@@ -179,13 +193,23 @@ function renderVerdict(){
     if(ok) pts += WEIGHT[k];
   });
   const v = $("verdict"), total = $("total");
-  if(!cur){ total.textContent = "–"; v.textContent = "Waiting for the fake."; v.className = "verdict-line"; return; }
+  if(!cur){
+    total.textContent = "–"; v.textContent = "Waiting for the fake."; v.className = "verdict-line";
+    $("combinedTotal").textContent = "–"; $("combinedVerdict").textContent = v.textContent;
+    $("combinedVerdict").className = v.className; $("combinedRate").textContent = "";
+    Demo.renderSafeguardViews(null);
+    return;
+  }
   total.textContent = String(pts);
   const human = S.on.literacy ? Math.round(100 * humanP()) : 0;
-  if(pts >= FLAG_AT){ v.textContent = "Flagged as synthetic by the technical layers."; v.className = "verdict-line flagged"; }
+  if(pts >= FLAG_AT){ v.textContent = "Flagged by the combined safeguards."; v.className = "verdict-line flagged"; }
+  else if(S.on.literacy && S.humanDecision === true){ v.textContent = "A person flagged it; the stack is holding for one more signal."; v.className = "verdict-line maybe"; }
   else if(S.on.literacy && pts + WEIGHT.literacy >= FLAG_AT){
     v.textContent = `Only flagged if a person spots it (${human}% of the time${S.quiz ? ", from your test" : ", at chance"}).`; v.className = "verdict-line maybe"; }
   else { v.textContent = "Passes as real: no combination of the layers that are on can flag it."; v.className = "verdict-line passes"; }
+  $("combinedTotal").textContent = String(pts);
+  $("combinedVerdict").textContent = v.textContent;
+  $("combinedVerdict").className = v.className;
   // Combined catch rate at this budget, from the curve (demo-measured).
   const c = S.curves[Demo.quality];
   if(c){
@@ -194,7 +218,14 @@ function renderVerdict(){
       .map(k => `${k === "detection" ? "detector" : k} ${pct(singleRate(row, k))}`);
     $("verdictRate").textContent = `Demo-measured at budget ${S.budget.toFixed(2)}: the stack flags ${pct(catchRate(row))} of recent fake frames.` +
       (fires.length ? ` Each layer's own rule fires on: ${fires.join(", ")}.` : "");
+    $("combinedRate").textContent = $("verdictRate").textContent;
+  } else {
+    $("combinedRate").textContent = "Combined catch rate appears after enough frames are collected.";
   }
+  Demo.renderSafeguardViews({results: cur.res, caught: caught(cur.res), enabled: S.on,
+    humanFlagged: S.on.literacy && S.humanDecision === true,
+    combinedBlocked: pts >= FLAG_AT,
+    humanReview: pts < FLAG_AT && S.on.literacy && (S.humanDecision === true || pts + WEIGHT.literacy >= FLAG_AT)});
 }
 
 // Per frame: points from the technical layers; the human layer adds 2 with probability p.
@@ -311,10 +342,16 @@ async function tick(){
 }
 
 async function runAttack(){
-  if(!Demo.token || S.budget <= 0){ S.atk = null; $("attackImg").removeAttribute("src"); $("attackWhat").textContent = "no attack"; renderCards(); return; }
+  if(!Demo.token || S.budget <= 0){ S.atk = null; Demo.attackImage = null; $("attackImg").removeAttribute("src"); $("attackWhat").textContent = "no attack"; renderCards(); return; }
   try{
     S.atk = await post("/api/lab/attack", {budget: S.budget, enabled: enabledAttacks()});
     $("attackImg").src = S.atk.image;
+    const preview = new Image();
+    preview.onload = () => {
+      if(!Demo.running || !Demo.token) return;
+      Demo.attackImage = preview; Demo.showScreens(preview);
+    };
+    preview.src = S.atk.image;
     $("attackWhat").textContent = S.atk.attack;
   }catch(e){ S.atk = null; $("attackWhat").textContent = e.message; }
   renderCards();
@@ -336,6 +373,7 @@ const pushConfig = debounce(() => { if(Demo.token) post("/api/lab/config", {det_
 $("detThr").oninput = (e) => { S.thr.det = +e.target.value; renderCards(); drawCharts(); pushConfig(); };
 $("hashThr").oninput = (e) => { S.thr.hash = +e.target.value; renderCards(); drawCharts(); pushConfig(); };
 $("wmStep").oninput = (e) => { S.step = +e.target.value; renderRates(); pushConfig(); curveSoon(); };
+$("humanFlag").onclick = () => { S.humanDecision = S.humanDecision === true ? null : true; renderCards(); };
 const curveSoon = debounce(() => { delete S.curves[Demo.quality]; refreshCurve(); }, 1500);   // new frames carry the new mark
 const attackSoon = debounce(runAttack, 180);
 function setBudget(v){
@@ -459,7 +497,7 @@ document.addEventListener("keydown", (e) => { if(e.key === "Escape" && !$("story
 
 // ------------------------------------------------------------------ Stop: forget everything
 function clear(){
-  Object.assign(S, {live: null, atk: null, curves: {}, quiz: null, thr: {det: 0.5, hash: 10}, step: 28});
+  Object.assign(S, {live: null, atk: null, curves: {}, quiz: null, humanDecision: null, thr: {det: 0.5, hash: 10}, step: 28});
   $("detThr").value = 0.5; $("hashThr").value = 10; $("wmStep").value = 28;
   setBudget(0);
   LAYERS.forEach(k => setLayer(k, {value: "–", state: "", label: k === "literacy" ? "untested" : "waiting", reason: "", meter: 0}));

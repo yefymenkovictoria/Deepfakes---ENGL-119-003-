@@ -15,11 +15,12 @@ from __future__ import annotations
 import secrets
 import threading
 import time
+import uuid
 from pathlib import Path
 
 import cv2
 import numpy as np
-from flask import Flask, jsonify, request, send_from_directory, Response
+from flask import Flask, jsonify, request, send_from_directory, send_file, Response
 
 from .engine import DeepfakeEngine, Params, Reference, edit_landmarks
 from .hq_swap import HQManager
@@ -30,8 +31,10 @@ from .headpose import estimate_pose
 from .landmarks import FaceTracker, ModelMissing, MODEL_PATH, ensure_model
 
 STATIC = Path(__file__).resolve().parent / "static"
+PHOTO_BANK = Path(__file__).resolve().parent / "photo_bank"
 MAX_W = 480                      # processing width: keeps the live loop responsive on a CPU
 MAX_UPLOAD = 8 * 1024 * 1024
+REFERENCE_WATERMARK_OPACITY = 0.28
 
 app = Flask(__name__, static_folder=str(STATIC), static_url_path="/static")
 app.config["MAX_CONTENT_LENGTH"] = MAX_UPLOAD
@@ -74,6 +77,46 @@ def _badge(img):
     # It is drawn on the pixels on the server, after all processing, so the page has
     # no setting that can turn it off, and a screenshot of the output always includes it.
     return img
+
+
+def _mark_reference_before_swap(img, pts):
+    """Add a subtle visible watermark to the in-memory source before face swapping.
+
+    The photo-bank original is never changed. The source pixels used by the Fast swap
+    carry this mark into the synthetic face; the optional neural backend may weaken it.
+    """
+    h, w = img.shape[:2]
+    x0, y0 = np.min(pts, axis=0).astype(int)
+    x1, y1 = np.max(pts, axis=0).astype(int)
+    face_w = max(1, x1 - x0)
+    cx, cy = (x0 + x1) // 2, int(y0 + (y1 - y0) * 0.56)
+    text = "ENGL 119 / SYNTHETIC"
+    scale = max(0.45, face_w / 520.0)
+    thickness = max(1, int(round(scale * 2)))
+    (tw, th), baseline = cv2.getTextSize(text, cv2.FONT_HERSHEY_SIMPLEX, scale, thickness)
+    if tw > face_w * 0.94:
+        scale *= (face_w * 0.94) / tw
+        thickness = max(1, int(round(scale * 2)))
+        (tw, th), baseline = cv2.getTextSize(text, cv2.FONT_HERSHEY_SIMPLEX, scale, thickness)
+    origin = (max(0, min(w - tw - 1, cx - tw // 2)), max(th + baseline, min(h - 1, cy)))
+
+    shadow = np.zeros((h, w), np.uint8)
+    ink = np.zeros((h, w), np.uint8)
+    cv2.putText(shadow, text, origin, cv2.FONT_HERSHEY_SIMPLEX, scale, 255,
+                thickness + 2, cv2.LINE_AA)
+    cv2.putText(ink, text, origin, cv2.FONT_HERSHEY_SIMPLEX, scale, 255,
+                thickness, cv2.LINE_AA)
+    center = (float(cx), float(cy))
+    rotate = cv2.getRotationMatrix2D(center, -12, 1.0)
+    shadow = cv2.warpAffine(shadow, rotate, (w, h), flags=cv2.INTER_LINEAR)
+    ink = cv2.warpAffine(ink, rotate, (w, h), flags=cv2.INTER_LINEAR)
+
+    out = img.astype(np.float32)
+    a_shadow = (shadow.astype(np.float32) / 255.0 * (REFERENCE_WATERMARK_OPACITY * 0.55))[..., None]
+    out *= 1.0 - a_shadow
+    a_ink = (ink.astype(np.float32) / 255.0 * REFERENCE_WATERMARK_OPACITY)[..., None]
+    out = out * (1.0 - a_ink) + 255.0 * a_ink
+    return np.clip(out, 0, 255).astype(np.uint8)
 
 
 _lab = Lab(badge=lambda img: _badge(img))
@@ -173,7 +216,63 @@ def reference():
         pts = t.detect_still(img)
         if pts is None:
             return jsonify(error="no face found in that photo"), 422
+        img = _mark_reference_before_swap(img, pts)
         _engine.set_reference(Reference(img, pts))
+    return jsonify(ok=True, source_watermark={"placement": "before_swap", "opacity": REFERENCE_WATERMARK_OPACITY})
+
+
+@app.get("/api/photo-bank")
+def photo_bank_list():
+    if not _consented():
+        return jsonify(error="consent required"), 403
+    PHOTO_BANK.mkdir(parents=True, exist_ok=True)
+    photos = [{"id": p.stem, "name": f"Reference photo {i + 1}"}
+              for i, p in enumerate(sorted(PHOTO_BANK.glob("*.jpg")))]
+    return jsonify(photos=photos)
+
+
+@app.get("/api/photo-bank/<photo_id>")
+def photo_bank_image(photo_id):
+    if not _consented():
+        return jsonify(error="consent required"), 403
+    if not (len(photo_id) == 32 and all(c in "0123456789abcdef" for c in photo_id)):
+        return jsonify(error="invalid photo id"), 404
+    path = PHOTO_BANK / f"{photo_id}.jpg"
+    if not path.is_file():
+        return jsonify(error="photo not found"), 404
+    return send_file(path, mimetype="image/jpeg", max_age=0)
+
+
+@app.post("/api/photo-bank")
+def photo_bank_add():
+    if not _consented():
+        return jsonify(error="consent required"), 403
+    img = _decode(request.get_data())
+    if img is None:
+        return jsonify(error="could not read image"), 400
+    h, w = img.shape[:2]
+    if max(h, w) > 1280:
+        scale = 1280 / max(h, w)
+        img = cv2.resize(img, (int(w * scale), int(h * scale)), interpolation=cv2.INTER_AREA)
+    PHOTO_BANK.mkdir(parents=True, exist_ok=True)
+    photo_id = uuid.uuid4().hex
+    ok, encoded = cv2.imencode(".jpg", img, [cv2.IMWRITE_JPEG_QUALITY, 92])
+    if not ok:
+        return jsonify(error="could not prepare image"), 400
+    (PHOTO_BANK / f"{photo_id}.jpg").write_bytes(encoded.tobytes())
+    return jsonify(ok=True, photo={"id": photo_id})
+
+
+@app.delete("/api/photo-bank/<photo_id>")
+def photo_bank_delete(photo_id):
+    if not _consented():
+        return jsonify(error="consent required"), 403
+    if not (len(photo_id) == 32 and all(c in "0123456789abcdef" for c in photo_id)):
+        return jsonify(error="invalid photo id"), 404
+    path = PHOTO_BANK / f"{photo_id}.jpg"
+    if not path.is_file():
+        return jsonify(error="photo not found"), 404
+    path.unlink()
     return jsonify(ok=True)
 
 
